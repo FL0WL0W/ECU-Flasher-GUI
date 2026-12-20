@@ -30,6 +30,7 @@ class USBAdapter {
     frames = []
     pending = []
     queued = []
+    maximumPending = 0
     upload = Uint8Array.from({ length: 4095 }, (_, index) => index === 0 ? 0x76 : index === 1 ? 1 : index & 255)
     uploadOffset = 0
     sequence = 1
@@ -54,7 +55,10 @@ class USBAdapter {
         assert.equal(size, 32)
         return new Promise(resolve => {
             if (this.queued.length) resolve(this.queued.shift())
-            else this.pending.push(resolve)
+            else {
+                this.pending.push(resolve)
+                this.maximumPending = Math.max(this.maximumPending, this.pending.length)
+            }
         })
     }
     receive(bytes) {
@@ -119,6 +123,7 @@ test('WebUSB gs_usb runs UDS through actual ISO-TP and ECUService WASM', async (
             const response = await api.uds.Request({ service: 0x36, payload: [1] })
             assert.deepEqual(response.payload, device.upload.slice(1))
             assert.ok(device.flowControls > 1)
+            assert.ok(device.maximumPending >= 16)
 
         } finally {
             await api.Close()

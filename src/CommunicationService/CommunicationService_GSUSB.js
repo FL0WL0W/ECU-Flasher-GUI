@@ -2,6 +2,7 @@ import ICommunicationService from './ICommunicationService.js'
 
 export const gsUsbFilter = { vendorId: 0x1D50, productId: 0x606F }
 const frameSize = 20
+const readsInFlight = 16
 
 function words(...values) {
     const bytes = new Uint8Array(values.length * 4)
@@ -107,10 +108,18 @@ export default class CommunicationService_GSUSB extends ICommunicationService {
 
     async #read() {
         const device = this.#device
+        const submit = () => device.transferIn(this.#input.endpointNumber, this.#input.packetSize)
+            .then(result => ({ result }), error => ({ error }))
+        // Keep the USB endpoint serviced while JavaScript reassembles ISO-TP.
+        // Process completions in submission order, preserving CAN frame order.
+        const reads = Array.from({ length: readsInFlight }, submit)
         try {
             while (!this.#closing && device.opened) {
-                const result = await device.transferIn(this.#input.endpointNumber, this.#input.packetSize)
+                const { result, error } = await reads.shift()
+                if (this.#closing || !device.opened) break
+                if (error) throw error
                 if (result.status !== 'ok') throw new Error('CANable USB receive failed.')
+                reads.push(submit())
                 if (!this.#started || !result.data?.byteLength) continue
                 if (result.data.byteLength < frameSize) throw new Error('Incomplete gs_usb frame.')
                 const bytes = new Uint8Array(result.data.buffer, result.data.byteOffset, frameSize)
