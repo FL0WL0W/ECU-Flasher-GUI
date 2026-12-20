@@ -8,6 +8,8 @@ class RequestReceiver {
     frames = 0
     maximumFrameCount = 0
     maximumMessageSize = 0
+    blockSize = 0
+    remainingInBlock = 0
 
     complete(payload, respond) {
         this.maximumFrameCount = Math.max(this.maximumFrameCount, this.frames)
@@ -27,18 +29,23 @@ class RequestReceiver {
             this.pending = Array.from(frame.slice(2))
             this.nextSequence = 1
             this.frames = 1
-            respond([0x30, 0, 0])
+            this.remainingInBlock = this.blockSize
+            respond([0x30, this.blockSize, 0])
             return true
         }
         if (kind === 2 && this.expected) {
             assert.equal(frame[0] & 15, this.nextSequence)
             this.nextSequence = (this.nextSequence + 1) & 15
             this.frames++
+            if (this.blockSize) assert.ok(this.remainingInBlock-- > 0)
             this.pending.push(...frame.slice(1))
             if (this.pending.length >= this.expected) {
                 const payload = Uint8Array.from(this.pending.slice(0, this.expected))
                 this.expected = 0
                 this.complete(payload, respond)
+            } else if (this.blockSize && this.remainingInBlock === 0) {
+                this.remainingInBlock = this.blockSize
+                respond([0x30, this.blockSize, 0])
             }
             return true
         }

@@ -44,6 +44,8 @@ EMSCRIPTEN_BINDINGS(EmbeddedIO)
                 // Older candleLight firmware has a small shared CAN/USB frame pool.
                 auto isotp = static_cast<CommunicationService_ISOTP*>(endpoint);
                 isotp->SetReceiveFlowControl(16);
+                // Match the Linux gs_usb driver's ten outstanding transmit frames.
+                isotp->SetTransmitWindow(10);
                 isotp->SetReceiveDuplicateTolerance(true);
             }
             return endpoint;

@@ -3,6 +3,7 @@ import ICommunicationService from './ICommunicationService.js'
 export const gsUsbFilter = { vendorId: 0x1D50, productId: 0x606F }
 const frameSize = 20
 const readsInFlight = 16
+const writesInFlight = 10
 
 function words(...values) {
     const bytes = new Uint8Array(values.length * 4)
@@ -51,7 +52,9 @@ export default class CommunicationService_GSUSB extends ICommunicationService {
     #reading
     #started = false
     #closing = false
-    #writes = Promise.resolve()
+    #writes = new Set()
+    #writeQueue = []
+    #activeWrites = 0
 
     Ready() { return Boolean(this.#device?.opened && !this.#closing && !this.lastError) }
 
@@ -107,7 +110,7 @@ export default class CommunicationService_GSUSB extends ICommunicationService {
 
     async StopCAN() {
         this.#started = false
-        await this.#writes
+        await Promise.allSettled([...this.#writes])
         if (this.#device?.opened) await this.#controlOut(2, words(0, 0))
         this._ClearReceiveBuffer()
     }
@@ -137,17 +140,36 @@ export default class CommunicationService_GSUSB extends ICommunicationService {
         }
     }
 
+    #pumpWrites() {
+        while (this.#activeWrites < writesInFlight && this.#writeQueue.length) {
+            const { bytes, resolve, reject } = this.#writeQueue.shift()
+            if (this.lastError) {
+                reject(this.lastError)
+                continue
+            }
+            this.#activeWrites++
+            Promise.resolve().then(() => this.#device.transferOut(this.#output.endpointNumber, bytes)).then(result => {
+                if (result.status !== 'ok' || result.bytesWritten !== bytes.length)
+                    throw new Error('CANable USB transmit failed.')
+                resolve()
+            }).catch(error => {
+                this.lastError = error
+                reject(error)
+            }).finally(() => {
+                this.#activeWrites--
+                this.#pumpWrites()
+            })
+        }
+    }
+
     async Send(data) {
         if (!this.Ready() || !this.#started) throw new Error('CANable CAN channel is unavailable.')
         const bytes = this._Bytes(data).slice()
         if (bytes.length !== frameSize) throw new Error('Invalid gs_usb frame length.')
-        const device = this.#device
-        const write = this.#writes.then(async () => {
-            const result = await device.transferOut(this.#output.endpointNumber, bytes)
-            if (result.status !== 'ok' || result.bytesWritten !== bytes.length)
-                throw new Error('CANable USB transmit failed.')
-        })
-        this.#writes = write.catch(error => { this.lastError = error })
+        const write = new Promise((resolve, reject) => this.#writeQueue.push({ bytes, resolve, reject }))
+        this.#writes.add(write)
+        write.then(() => this.#writes.delete(write), () => this.#writes.delete(write))
+        this.#pumpWrites()
         return write
     }
 

@@ -85,13 +85,14 @@ class USBAdapter {
         response.set(data, 12)
         this.receive(response)
     }
+    echo(bytes) { this.receive(bytes.slice()) }
     async transferOut(endpoint, bytes) {
         assert.equal(endpoint, 2)
         assert.equal(bytes.length, 20)
         const frame = new DataView(bytes.buffer, bytes.byteOffset, 20)
         assert.equal(frame.getUint32(4, true), 0x7E0)
         this.frames.push(bytes.slice())
-        this.receive(bytes.slice()) // gs_usb transmit echo
+        this.echo(bytes) // gs_usb transmit echo
         if (this.loader?.receive(bytes.slice(12, 12 + bytes[8]), data => this.receiveCAN(data)))
             return { status: 'ok', bytesWritten: bytes.length }
         if (bytes[12] === 2 && bytes[13] === 0x3E && bytes[14] === 0) {
@@ -118,8 +119,36 @@ class USBAdapter {
     }
 }
 
+class DelayedUSBAdapter extends USBAdapter {
+    activeWrites = 0
+    maximumActiveWrites = 0
+    pendingEchoes = 0
+    maximumPendingEchoes = 0
+
+    async transferOut(endpoint, bytes) {
+        this.activeWrites++
+        this.maximumActiveWrites = Math.max(this.maximumActiveWrites, this.activeWrites)
+        await new Promise(resolve => setImmediate(resolve))
+        try { return await super.transferOut(endpoint, bytes) }
+        finally { this.activeWrites-- }
+    }
+
+    echo(bytes) {
+        const multiFrame = (bytes[12] >> 4) === 1 || (bytes[12] >> 4) === 2
+        if (multiFrame) {
+            this.pendingEchoes++
+            this.maximumPendingEchoes = Math.max(this.maximumPendingEchoes, this.pendingEchoes)
+        }
+        // The ECU can answer before the adapter's transmit echo arrives.
+        setImmediate(() => {
+            if (multiFrame) this.pendingEchoes--
+            super.echo(bytes)
+        })
+    }
+}
+
 test('WebUSB gs_usb runs UDS through actual ISO-TP and ECUService WASM', async () => {
-    const device = new USBAdapter()
+    const device = new DelayedUSBAdapter()
     const savedNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
     Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { usb: {
         getDevices: async () => [device]
@@ -139,6 +168,7 @@ test('WebUSB gs_usb runs UDS through actual ISO-TP and ECUService WASM', async (
             assert.ok(device.flowControls > 1)
             assert.ok(device.maximumPending >= 16)
             const stock = new StockLoader()
+            stock.blockSize = 7
             device.loader = stock
             const ram = Uint8Array.from({ length: 2042 }, (_, i) => i & 255)
             await api.ecu.WriteMemory({ address: 0x40014000, data: ram })
@@ -147,12 +177,16 @@ test('WebUSB gs_usb runs UDS through actual ISO-TP and ECUService WASM', async (
             assert.deepEqual(stock.writes[0].slice(0, 6), Uint8Array.of(0x36, 0, 0x40, 1, 0x40, 0))
             assert.deepEqual(stock.writes[0].slice(6), ram)
             assert.equal(stock.maximumMessageSize, 2048)
+            assert.ok(device.maximumPendingEchoes <= 10)
+            assert.ok(device.maximumActiveWrites >= 7 && device.maximumActiveWrites <= 10)
             const block = (await api.uds.GetFlashLayout()).blocks[0]
             const binary = Uint8Array.from({ length: block.length }, (_, i) => i & 255)
             const kernel = new KernelLoader()
             device.loader = kernel
             assert.equal((await api.FlashBlock({ blockId: block.id, address: block.address, data: binary })).bytes, binary.length)
             assert.equal(kernel.maximumMessageSize, 4002)
+            assert.equal(device.maximumPendingEchoes, 10)
+            assert.equal(device.maximumActiveWrites, 10)
             assert.deepEqual(Uint8Array.from(kernel.writes.flatMap(write => Array.from(write))), binary)
 
         } finally {
