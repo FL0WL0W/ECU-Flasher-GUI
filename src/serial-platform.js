@@ -1,0 +1,150 @@
+import { APIError, ECU_METHODS, UDS_METHODS, binaryBytes, toHex } from './api.js'
+import Serial from './CommunicationService/CommunicationService_Serial.js'
+import { WebCANService } from './CommunicationService/CommunicationService_WebAssembly.js'
+
+const types = { GMCAN: 0, E38: 1, E78: 2, E92: 3, E39: 4, E67: 5 }
+let serial
+let active
+const loadModule = async () => {
+    const { default: create } = await import(/* webpackIgnore: true */ new URL('wasm/ecu-service.mjs', document.baseURI).href)
+    return create()
+}
+const byteFields = ['data', 'payload', 'parameters', 'key', 'nodeIdentification', 'definition', 'controlState', 'optionRecord', 'eventWindow']
+
+export class API {
+    constructor(options = {}) {
+        this.options = options
+        this.queue = Promise.resolve()
+        this.writes = new Set()
+        this.ecu = Object.fromEntries(ECU_METHODS.map(method => [method, params => this.call('ecu', method, params)]))
+        this.uds = Object.fromEntries(UDS_METHODS.map(method => [method, params => this.call('uds', method, params)]))
+        this.ready = this.open()
+    }
+    async open() {
+        const { type = 'E78', baudRate = 500000, txId = 0x7E0, rxId = 0x7E8, mode = 'stock', extended = false,
+            responseTimeoutMs = 1000, responsePendingTimeoutMs = 10000 } = this.options
+        if (mode !== 'stock' || !(type in types) || extended) throw new Error('This SLCAN session supports stock ECUs with standard CAN identifiers only.')
+        if (!serial?.Ready()) throw new Error('Connect an SLCAN adapter first.')
+        if (active) throw new Error('Another ECU session is active.')
+        active = this
+        this.can = new WebCANService(serial, { bitRate: baudRate, closeTransport: false })
+        this.transport = this.can.GetISOTPService(rxId, txId)
+        try {
+            const [module] = await Promise.all([loadModule(), this.transport.Connect()])
+            this.module = module
+            this.bridge = new module.WebCommunicationService({
+                Ready: () => !this.error && !this.writes.size && this.transport.Ready(),
+                Send: bytes => {
+                    const write = this.transport.Send(bytes.slice())
+                    this.writes.add(write)
+                    write.then(() => this.writes.delete(write), error => { this.error = error; this.writes.delete(write) })
+                }
+            })
+            const address = module.CommunicationServiceAddress(this.bridge)
+            this.callback = this.transport.RegisterReceiveCallBack((_service, bytes) => {
+                const pointer = module._malloc(bytes.length)
+                try {
+                    module.HEAPU8.set(bytes, pointer)
+                    module._ECUReceive(address, pointer, bytes.length)
+                } finally { module._free(pointer) }
+                return bytes.length
+            })
+            this.native = new module.ECUService(types[type], this.bridge, responseTimeoutMs, 10000, responsePendingTimeoutMs)
+        } catch (error) {
+            await this.cleanup()
+            throw error
+        }
+    }
+    enqueue(action) {
+        if (this.closing) return Promise.reject(new Error('Session is closed'))
+        const pending = this.queue.then(async () => {
+            await this.ready
+            const result = await action()
+            await Promise.all(this.writes)
+            if (this.error) throw this.error
+            const errorCode = typeof result === 'number' ? result : result.errorCode
+            if (errorCode) throw new APIError('ECU error ' + errorCode, { errorCode })
+            if (result.status) throw new APIError('UDS error ' + result.status, { status: ['Ok', 'Timeout', 'NegativeResponse', 'InvalidArgument', 'CompressionError'][result.status], negativeResponseCode: result.code })
+            return typeof result === 'number' ? { ok: true, errorCode: result } : { ...result, ok: true }
+        })
+        this.queue = pending.catch(() => {})
+        return pending
+    }
+    call(family, method, params = {}) {
+        return this.enqueue(async () => {
+            if (family === 'ecu') {
+                const args = method === 'SuppressBroadcastMessages' ? [params.suppress] :
+                    method === 'ReadMemory' ? [params.address, params.length] :
+                    method === 'WriteMemory' ? [params.address, binaryBytes(params.data)] :
+                    method === 'ExecuteMemory' ? [params.address] : []
+                return this.native[method](...args)
+            }
+            if (method === 'GetFlashLayout') return { blocks: flashLayout(this.options.type) }
+            const input = { ...params }
+            for (const key of byteFields) if (input[key] != null) input[key] = binaryBytes(input[key])
+            if (input.identifiers != null && method !== 'ReadDataByIdentifier') input.identifiers = binaryBytes(input.identifiers)
+            if (['ReadMemoryByAddress', 'WriteMemoryByAddress', 'RequestDownload', 'RequestUpload'].includes(method)) {
+                input.address = BigInt(input.address)
+                if (input.size != null) input.size = BigInt(input.size)
+            }
+            const result = await this.native.CallUDS(method, input)
+            if (result.blocks) for (const block of result.blocks) block.sha256 = toHex(block.sha256)
+            return result
+        })
+    }
+    FlashBlock({ blockId, address, data }) {
+        return this.enqueue(() => this.native.FlashBlock(blockId, address, binaryBytes(data)))
+    }
+    async cleanup() {
+        if (this.callback !== undefined) this.transport.UnRegisterReceiveCallBack(this.callback)
+        this.native?.delete()
+        this.bridge?.delete()
+        try { await this.can?.Close() }
+        finally { if (active === this) active = undefined }
+    }
+    Close() {
+        if (!this.closing) this.closing = this.queue.then(async () => {
+            try { await this.ready } catch { return }
+            await this.cleanup()
+        })
+        return this.closing
+    }
+}
+function flashLayout(type) {
+    const groups = ['E38', 'E67'].includes(type) ? [[8, 0x2000], [30, 0x10000], [8, 0x2000]] :
+        ['E39', 'E78'].includes(type) ? [[1, 0x4000], [2, 0xC000], [1, 0x4000], [2, 0x10000], [22, 0x20000]] :
+        [[8, 0x4000], [2, 0x10000], [2, 0x20000], [2, 0x40000], [6, 0x80000]]
+    const blocks = []
+    let address = 0
+    for (const [count, length] of groups) for (let i = 0; i < count; i++) {
+        blocks.push({ id: blocks.length, address, length })
+        address += length
+    }
+    return blocks
+}
+export const apiFactory = options => new API(options)
+export function initExtension(document, isBusy) {
+    const panel = document.createElement('section')
+    panel.className = 'panel'
+    panel.innerHTML = '<h2>SLCAN adapter</h2><label>Serial baud rate <input id="serial-baud" type="number" value="115200" min="1"></label> <button class="settings-button" id="serial-connect">Connect</button><p class="hint" role="status" id="serial-status"></p>'
+    document.querySelector('.intro').after(panel)
+    const button = panel.querySelector('#serial-connect')
+    const status = panel.querySelector('#serial-status')
+    button.addEventListener('click', async () => {
+        if (isBusy()) return
+        button.disabled = true
+        try {
+            if (serial?.Ready()) { await serial.Close(); status.textContent = 'Disconnected'; button.textContent = 'Connect' }
+            else {
+                await serial?.Close()
+                serial = new Serial({ baudRate: Number(panel.querySelector('#serial-baud').value) })
+                await serial.Connect()
+                status.textContent = 'Connected'
+                button.textContent = 'Disconnect'
+            }
+        } catch (error) { status.textContent = error.message }
+        finally { button.disabled = false }
+    })
+}
+
+export const supportsRecovery = false

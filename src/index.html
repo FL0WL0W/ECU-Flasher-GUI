@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title><%= htmlWebpackPlugin.options.title %></title></head>
+<body>
+<main class="workspace">
+    <header class="masthead"><a class="brand" href="/" aria-label="<%= htmlWebpackPlugin.options.title %> home"><span class="brand-mark"><%= htmlWebpackPlugin.options.brandMark %></span><%= htmlWebpackPlugin.options.brand %><span class="brand-sub">ECU FLASHER</span></a><span class="link-info">CAN · 500 kbit/s</span></header>
+    <section class="intro"><p class="eyebrow">FIRMWARE WORKSPACE</p><p>Load a firmware image. Preserve your recovery data.<br>Flash only what changed, then verify every block.</p></section>
+    <section class="panel" aria-labelledby="flash-title">
+        <div class="panel-heading"><h2 id="flash-title">ECU firmware</h2><span id="phase" class="phase">Ready</span></div>
+        <div class="field"><label id="ecu-label">ECU type</label><div id="ecu-control"></div><p id="kernel-info" class="hint"></p></div>
+        <div id="firmware-field" class="field"><label for="firmware-file">Firmware image</label><div id="file-area" class="file-area"><span class="file-icon" aria-hidden="true">BIN</span><div class="file-details"><strong id="file-name">Choose a firmware image</strong><span id="file-size">Full 3 MiB binary · .bin</span></div><span id="browse-control"></span><input id="firmware-file" type="file" accept=".bin,application/octet-stream"></div><p id="file-validation" class="hint">Select a full E78 image to flash, or read firmware from the ECU.</p></div>
+        <div class="flash-footer"><p>Keep the ECU powered until the operation finishes.</p><div class="firmware-actions"><span id="read-control"></span><span id="flash-control"></span></div></div>
+    </section>
+    <section id="progress-panel" class="panel progress-panel" hidden aria-labelledby="progress-title"><div class="panel-heading"><h2 id="progress-title">Flash progress</h2><span id="percent">0%</span></div><progress id="progress" max="1" value="0"></progress><p id="status" role="status" aria-live="polite"></p><ol id="steps" class="steps"><li data-step="loader">Load kernel</li><li data-step="backup">Save shadow block</li><li data-step="write">Flash changed blocks</li><li data-step="verify">Verify hashes</li></ol></section>
+    <section id="direct-recovery-panel" class="panel" hidden aria-labelledby="direct-recovery-title">
+        <div class="panel-heading"><h2 id="direct-recovery-title">GPEC2A recovery</h2></div>
+        <div class="field">
+            <label for="direct-recovery-password">Shadow password</label>
+            <select id="direct-recovery-password">
+                <option value="" selected disabled>Select a shadow password</option>
+                <option>91E28B7F0A4653CD</option>
+                <option>8B7F91E253CD0A46</option>
+                <option>A2F6189C40B3DE57</option>
+                <option>82C9731AB6ED50F4</option>
+                <option>5483B097F6AD1CE2</option>
+                <option>E6194A2315343872</option>
+                <option>B07D7C53BD81678A</option>
+                <option>E0F5C9B417A2683D</option>
+                <option>3A9F804D2165CEB7</option>
+                <option>FEEDFACECAFEBEEF</option>
+            </select>
+        </div>
+        <p class="hint">Power-cycle the ECU with its boot straps set for BAM serial boot before starting.</p>
+        <div class="firmware-actions"><span id="direct-read-control"></span><span id="direct-flash-control"></span></div>
+    </section>
+    <section id="backup-panel" class="panel backup-panel" aria-labelledby="backup-title">
+        <div class="panel-heading"><h2 id="backup-title">Recovery backups</h2><span id="backup-state" class="phase">Saved</span></div>
+        <div class="field"><label for="recovery-backups">Backup for selected ECU type</label><select id="recovery-backups"></select></div>
+        <p id="backup-description"></p>
+        <div class="password-row"><div><span class="hint">Shadow password</span><code id="shadow-password"></code></div><div class="firmware-actions"><span id="backup-control"></span><span id="recovery-read-control"></span><span id="recovery-flash-control"></span></div></div>
+        <p id="bootpin-recovery" class="hint">Bootpin recovery: connect the ECU on a bench and power-cycle it with BOOTCFG set for BAM serial boot before flashing. The selected backup must belong to this ECU. Select a firmware image above.</p>
+        <p id="bam-booke-recovery" class="hint" hidden>Book E recovery loads the SBL and kernel at fixed 200 kbit/s, with 100 kbit/s fallback. The kernel then switches to 500 kbit/s.</p>
+        <form id="recovery-add-form"><div class="field"><label for="recovery-password">Add shadow password</label><input id="recovery-password" placeholder="16 hexadecimal digits" autocomplete="off" spellcheck="false" required></div><button id="recovery-add" class="settings-button secondary" type="submit">Add recovery backup</button><p id="recovery-error" class="hint error" role="status"></p></form>
+        <p class="hint">Backups are saved in this browser. Download a copy to keep with your ECU. A password entry does not include shadow block data.</p>
+    </section>
+    <%= htmlWebpackPlugin.options.extensionHtml || "" %>
+    <footer class="page-footer"><span><%= htmlWebpackPlugin.options.brand %> + ECUService</span><span>TX 0x7E0 · RX 0x7E8</span></footer>
+</main>
+</body>
+</html>
