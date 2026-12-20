@@ -115,7 +115,11 @@ export class WebCANService {
         const close = (async () => {
             await this.#connecting?.catch(() => {})
             await Promise.all([...this.#endpoints.values()].map(endpoint => endpoint.Close()))
-            try { await this.flushWrites() }
+            try {
+                await this.flushWrites()
+                if (this.#can && this.transport.Ready())
+                    await this.transport.Send(new Uint8Array([67, 13])) // C\r closes SLCAN.
+            }
             finally {
                 this.#destroy()
                 try { if (this.closeTransport) await this.transport.Close() }

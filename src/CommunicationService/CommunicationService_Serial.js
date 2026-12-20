@@ -76,7 +76,6 @@ export default class CommunicationService_Serial extends ICommunicationService {
 
     async Send(data) {
         const bytes = this._Bytes(data).slice()
-        await this.Connect()
         if(!this.Ready()) throw new Error(`Serial port is not open`)
         const port = this.#port
         const write = this.#writes.then(async () => {

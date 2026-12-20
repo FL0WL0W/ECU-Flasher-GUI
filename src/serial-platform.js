@@ -159,6 +159,8 @@ export function initExtension(document, isBusy) {
             else {
                 await serial?.Close()
                 serial = new Serial({ baudRate: Number(panel.querySelector('#serial-baud').value) })
+                // Discard unsolicited serial records while no ECU session owns CAN.
+                serial.RegisterReceiveCallBack((_service, bytes) => active ? 0 : bytes.length)
                 await serial.Connect()
                 status.textContent = 'Connected'
                 button.textContent = 'Disconnect'
