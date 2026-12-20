@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { API } from '../src/serial-platform.js'
+import { StockLoader } from './stock-loader.js'
 import ICommunicationService from '../src/CommunicationService/ICommunicationService.js'
 
 class Adapter extends ICommunicationService {
@@ -38,6 +39,40 @@ test('SLCAN sends UDS through WebAssembly and preserves the serial connection ac
         assert.equal((await next.uds.TesterPresent()).status, 'Ok')
     } finally {
         await next.Close()
+        delete globalThis.document
+    }
+})
+
+test('SLCAN retains the 432-byte stock RAM write limit and tail-first order', async () => {
+    globalThis.document = { baseURI: new URL('../dist/', import.meta.url).href }
+    const stock = new StockLoader()
+    class StockAdapter extends Adapter {
+        async Send(bytes) {
+            const command = new TextDecoder().decode(bytes)
+            if (!command.startsWith('t7E0')) return
+            const frame = Uint8Array.from(command.slice(5, -1).match(/../g), hex => parseInt(hex, 16))
+            stock.receive(frame, response => {
+                const hex = Array.from(response, byte => byte.toString(16).padStart(2, '0')).join('').toUpperCase()
+                setTimeout(() => this._ReceiveData(new TextEncoder().encode(`t7E8${response.length}${hex}\r`)), 1)
+            })
+        }
+    }
+    const api = new API({ type: 'E78', transport: new StockAdapter() })
+    try {
+        await api.ready
+        const ram = Uint8Array.from({ length: 2042 }, (_, i) => i & 255)
+        const address = 0x40014000
+        await api.ecu.WriteMemory({ address, data: ram })
+        assert.deepEqual(stock.downloads, [320, 438, 438, 438, 438])
+        assert.deepEqual(stock.writes.map(write => write.length), stock.downloads)
+        const offsets = [1728, 1296, 864, 432, 0]
+        for (const [i, write] of stock.writes.entries()) {
+            const view = new DataView(write.buffer)
+            assert.equal(view.getUint32(2), address + offsets[i])
+            assert.deepEqual(write.slice(6), ram.slice(offsets[i], offsets[i] + write.length - 6))
+        }
+    } finally {
+        await api.Close()
         delete globalThis.document
     }
 })

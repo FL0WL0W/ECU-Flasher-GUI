@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { API } from '../src/serial-platform.js'
+import { StockLoader } from './stock-loader.js'
 import GSUSB, { bitTiming, gsUsbFilter } from '../src/CommunicationService/CommunicationService_GSUSB.js'
 
 function timingLimits(clock = 170000000) {
@@ -91,6 +92,8 @@ class USBAdapter {
         assert.equal(frame.getUint32(4, true), 0x7E0)
         this.frames.push(bytes.slice())
         this.receive(bytes.slice()) // gs_usb transmit echo
+        if (this.stock?.receive(bytes.slice(12, 12 + bytes[8]), data => this.receiveCAN(data)))
+            return { status: 'ok', bytesWritten: bytes.length }
         if (bytes[12] === 2 && bytes[13] === 0x3E && bytes[14] === 0) {
             this.receiveCAN([2, 0x7E, 0])
         } else if (bytes[12] === 2 && bytes[13] === 0x36 && bytes[14] === 1) {
@@ -135,6 +138,13 @@ test('WebUSB gs_usb runs UDS through actual ISO-TP and ECUService WASM', async (
             assert.deepEqual(response.payload, device.upload.slice(1))
             assert.ok(device.flowControls > 1)
             assert.ok(device.maximumPending >= 16)
+            device.stock = new StockLoader()
+            const ram = Uint8Array.from({ length: 2042 }, (_, i) => i & 255)
+            await api.ecu.WriteMemory({ address: 0x40014000, data: ram })
+            assert.deepEqual(device.stock.downloads, [2048])
+            assert.equal(device.stock.writes.length, 1)
+            assert.deepEqual(device.stock.writes[0].slice(0, 6), Uint8Array.of(0x36, 0, 0x40, 1, 0x40, 0))
+            assert.deepEqual(device.stock.writes[0].slice(6), ram)
 
         } finally {
             await api.Close()

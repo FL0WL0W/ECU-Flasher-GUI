@@ -66,11 +66,13 @@ class WebECUService
     ICommunicationService *_service;
     UDS _uds;
     UDS _transfer;
+    const size_t _stockWriteChunkSize;
 public:
-    WebECUService(int type, ICommunicationService *service, uint32_t timeout, uint32_t transferTimeout, uint32_t pendingTimeout)
+    WebECUService(int type, ICommunicationService *service, uint32_t timeout, uint32_t transferTimeout, uint32_t pendingTimeout, uint32_t stockWriteChunkSize)
         : _ecu(CreateECUService(type, service)), _service(service),
           _uds(service, [](uint32_t ms) { emscripten_sleep(ms); }, timeout, pendingTimeout),
-          _transfer(service, [](uint32_t ms) { emscripten_sleep(ms); }, transferTimeout, pendingTimeout) {}
+          _transfer(service, [](uint32_t ms) { emscripten_sleep(ms); }, transferTimeout, pendingTimeout),
+          _stockWriteChunkSize(stockWriteChunkSize) {}
 
     int Connect() { return _ecu->Connect(); }
     int Disconnect() { return _ecu->Disconnect(); }
@@ -102,12 +104,14 @@ public:
     val WriteMemoryBytes(uint32_t address, val input)
     {
         const auto bytes = convertJSArrayToNumberVector<uint8_t>(input);
-        if(bytes.empty()) return val(static_cast<int>(_ecu->WriteMemory(address, bytes.data(), 0)));
-        // Bound stock-loader bursts without changing the library's loader code.
+        if (!_stockWriteChunkSize || bytes.empty())
+            return val(static_cast<int>(_ecu->WriteMemory(address, bytes.data(), bytes.size())));
+        // SLCAN does not pace ISO-TP writes on adapter transmit completion.
+        // Reduce its stock-loader bursts while preserving tail-first order.
         size_t end = bytes.size();
         ECUServiceErrorCode error = ECU_SERVICE_ERROR_NONE;
         while(end && error == ECU_SERVICE_ERROR_NONE) {
-            const size_t offset = (end - 1) / 432U * 432U;
+            const size_t offset = (end - 1) / _stockWriteChunkSize * _stockWriteChunkSize;
             error = _ecu->WriteMemory(address + offset, bytes.data() + offset, end - offset);
             end = offset;
         }
@@ -201,8 +205,8 @@ EMSCRIPTEN_BINDINGS(ECUServices)
         return reinterpret_cast<uintptr_t>(service);
     }, allow_raw_pointers());
     class_<WebECUService>("ECUService")
-        .constructor(+[](int type, ICommunicationService *service, uint32_t timeout, uint32_t transferTimeout, uint32_t pendingTimeout) {
-            return new WebECUService(type, service, timeout, transferTimeout, pendingTimeout);
+        .constructor(+[](int type, ICommunicationService *service, uint32_t timeout, uint32_t transferTimeout, uint32_t pendingTimeout, uint32_t stockWriteChunkSize) {
+            return new WebECUService(type, service, timeout, transferTimeout, pendingTimeout, stockWriteChunkSize);
         }, allow_raw_pointers())
         .function("ProbeKernel", &WebECUService::ProbeKernel)
         .function("FlashBlock", &WebECUService::FlashBlock)

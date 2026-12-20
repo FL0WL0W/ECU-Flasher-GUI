@@ -81,7 +81,8 @@ export class API {
         await this.transport.Connect()
         this.attachBridge(this.transport, true)
         this.native = new this.module.ECUService(types[type] ?? types.GMCAN,
-            this.bridge, responseTimeoutMs, 10000, responsePendingTimeoutMs)
+            this.bridge, responseTimeoutMs, 10000, responsePendingTimeoutMs,
+            this.adapter.protocol === 'gs_usb' ? 0 : 432)
     }
     detachBridge() {
         if (this.callback !== undefined) this.bridgeTransport.UnRegisterReceiveCallBack(this.callback)
