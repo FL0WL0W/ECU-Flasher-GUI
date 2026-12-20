@@ -1,9 +1,10 @@
 import { APIError, ECU_METHODS, UDS_METHODS, binaryBytes, toHex } from './api.js'
 import Serial from './CommunicationService/CommunicationService_Serial.js'
+import GSUSB from './CommunicationService/CommunicationService_GSUSB.js'
 import { WebCANService } from './CommunicationService/CommunicationService_WebAssembly.js'
 
 const types = { GMCAN: 0, E38: 1, E78: 2, E92: 3, E39: 4, E67: 5 }
-let serial
+let adapter
 let active
 const loadModule = async () => {
     const { default: create } = await import(/* webpackIgnore: true */ new URL('wasm/ecu-service.mjs', document.baseURI).href)
@@ -24,9 +25,9 @@ export class API {
     async open() {
         const { type = 'E78', baudRate = 500000, txId = 0x7E0, rxId = 0x7E8, mode = 'stock', extended = false,
             responseTimeoutMs = 1000, responsePendingTimeoutMs = 10000 } = this.options
-        if (mode !== 'stock' || !(type in types) || extended) throw new Error('This SLCAN session supports stock ECUs with standard CAN identifiers only.')
-        const transport = this.options.transport || serial
-        if (!transport?.Ready()) throw new Error('Connect an SLCAN adapter first.')
+        if (mode !== 'stock' || !(type in types) || extended) throw new Error('This adapter session supports stock ECUs with standard CAN identifiers only.')
+        const transport = this.options.transport || adapter
+        if (!transport?.Ready()) throw new Error('Connect a CAN adapter first.')
         if (active) throw new Error('Another ECU session is active.')
         active = this
         try {
@@ -150,15 +151,37 @@ const baudRateStorageKey = 'ECUFlasher.SerialBaudRate'
 export function initExtension(document, isBusy) {
     const panel = document.createElement('section')
     panel.className = 'panel'
-    panel.innerHTML = `<h2>SLCAN adapter</h2>
+    panel.innerHTML = `<h2>CAN adapter</h2>
         <div class="field">
+            <label for="adapter-type">Device</label>
+            <select id="adapter-type"><option value="slcan">SLCAN (Web Serial)</option><option value="gs_usb">CANable / candleLight (WebUSB)</option></select>
+        </div>
+        <div class="field" id="serial-options">
             <label for="serial-baud">Serial baud rate</label>
             <select id="serial-baud">${serialBaudRates.map(rate => `<option value="${rate}">${rate}</option>`).join('')}</select>
         </div>
+        <details id="canable-linux-tip" hidden>
+            <summary>Linux WebUSB setup</summary>
+            <p class="hint">Linux normally binds candleLight adapters to SocketCAN. Install the <a href="https://github.com/FL0WL0W/ECU-Flasher-GUI/blob/main/linux/60-ecu-flasher-canable.rules" target="_blank" rel="noopener">udev rule</a> to grant USB access and release the adapter from the kernel driver.</p>
+            <pre style="white-space:pre-wrap;overflow-wrap:anywhere"><code>curl -LO https://raw.githubusercontent.com/FL0WL0W/ECU-Flasher-GUI/main/linux/60-ecu-flasher-canable.rules
+sudo install -m 0644 60-ecu-flasher-canable.rules /etc/udev/rules.d/
+sudo udevadm control --reload-rules</code></pre>
+            <p class="hint">Unplug and reconnect the adapter after installing the rule. If the browser is installed as a snap, it may also need raw USB access (<code>sudo snap connect chromium:raw-usb</code> for Chromium).</p>
+        </details>
         <button class="settings-button" id="serial-connect">Connect</button>
         <p class="hint" role="status" id="serial-status"></p>`
     document.querySelector('.intro').after(panel)
     const baudRate = panel.querySelector('#serial-baud')
+    const adapterType = panel.querySelector('#adapter-type')
+    const serialOptions = panel.querySelector('#serial-options')
+    const linuxTip = panel.querySelector('#canable-linux-tip')
+    const isLinux = /linux/i.test(globalThis.navigator?.userAgentData?.platform || globalThis.navigator?.platform || '')
+    const updateAdapter = () => {
+        serialOptions.hidden = adapterType.value === 'gs_usb'
+        linuxTip.hidden = !(adapterType.value === 'gs_usb' && isLinux)
+    }
+    adapterType.addEventListener('change', updateAdapter)
+    updateAdapter()
     baudRate.value = '115200'
     try {
         const saved = Number(localStorage.getItem(baudRateStorageKey))
@@ -173,21 +196,23 @@ export function initExtension(document, isBusy) {
         if (isBusy() || active) return
         button.disabled = true
         baudRate.disabled = true
+        adapterType.disabled = true
         try {
-            if (serial?.Ready()) { await serial.Close(); status.textContent = 'Disconnected'; button.textContent = 'Connect' }
+            if (adapter?.Ready()) { await adapter.Close(); status.textContent = 'Disconnected'; button.textContent = 'Connect' }
             else {
-                await serial?.Close()
-                serial = new Serial({ baudRate: Number(baudRate.value) })
-                // Discard unsolicited serial records while no ECU session owns CAN.
-                serial.RegisterReceiveCallBack((_service, bytes) => active ? 0 : bytes.length)
-                await serial.Connect()
+                await adapter?.Close()
+                adapter = adapterType.value === 'gs_usb' ? new GSUSB() : new Serial({ baudRate: Number(baudRate.value) })
+                // Discard unsolicited adapter records while no ECU session owns CAN.
+                adapter.RegisterReceiveCallBack((_service, bytes) => active ? 0 : bytes.length)
+                await adapter.Connect()
                 status.textContent = 'Connected'
                 button.textContent = 'Disconnect'
             }
         } catch (error) { status.textContent = error.message }
         finally {
             button.disabled = false
-            baudRate.disabled = Boolean(serial?.Ready())
+            baudRate.disabled = Boolean(adapter?.Ready())
+            adapterType.disabled = baudRate.disabled
         }
     })
 }

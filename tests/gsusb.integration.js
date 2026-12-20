@@ -1,0 +1,109 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { API } from '../src/serial-platform.js'
+import GSUSB, { bitTiming, gsUsbFilter } from '../src/CommunicationService/CommunicationService_GSUSB.js'
+
+function timingLimits(clock = 170000000) {
+    const words = new Uint32Array([0, clock, 2, 256, 2, 128, 128, 1, 512, 1])
+    return new DataView(words.buffer)
+}
+
+test('gs_usb uses exact adapter bit timing including non-SLCAN CAN rates', () => {
+    for (const rate of [100000, 200000, 250000, 400000, 500000, 1000000]) {
+        const timing = bitTiming(timingLimits(), rate)
+        const [prop, seg1, seg2, sjw, prescaler] = new Uint32Array(timing.buffer)
+        assert.equal(170000000 / ((1 + prop + seg1 + seg2) * prescaler), rate)
+        assert.ok(sjw <= seg2)
+    }
+    assert.throws(() => bitTiming(timingLimits(), 123456), /cannot configure/)
+})
+
+class USBAdapter {
+    vendorId = gsUsbFilter.vendorId
+    productId = gsUsbFilter.productId
+    opened = false
+    configuration = { interfaces: [{ interfaceNumber: 0, alternate: { interfaceClass: 255, endpoints: [
+        { direction: 'in', endpointNumber: 1, type: 'bulk', packetSize: 32 },
+        { direction: 'out', endpointNumber: 2, type: 'bulk', packetSize: 32 }
+    ] } }] }
+    controls = []
+    frames = []
+    pending = []
+    queued = []
+    async open() { this.opened = true }
+    async claimInterface(number) { assert.equal(number, 0) }
+    async close() {
+        this.opened = false
+        for (const resolve of this.pending.splice(0)) resolve({ status: 'stall' })
+    }
+    async controlTransferOut(setup, bytes) {
+        this.controls.push([setup.request, bytes.slice()])
+        return { status: 'ok', bytesWritten: bytes.length }
+    }
+    async controlTransferIn(setup, length) {
+        assert.equal(setup.request, 4)
+        assert.equal(length, 40)
+        return { status: 'ok', data: timingLimits() }
+    }
+    transferIn(endpoint, size) {
+        assert.equal(endpoint, 1)
+        assert.equal(size, 32)
+        return new Promise(resolve => {
+            if (this.queued.length) resolve(this.queued.shift())
+            else this.pending.push(resolve)
+        })
+    }
+    receive(bytes) {
+        const result = { status: 'ok', data: new DataView(bytes.buffer) }
+        const resolve = this.pending.shift()
+        if (resolve) resolve(result)
+        else this.queued.push(result)
+    }
+    async transferOut(endpoint, bytes) {
+        assert.equal(endpoint, 2)
+        assert.equal(bytes.length, 20)
+        const frame = new DataView(bytes.buffer, bytes.byteOffset, 20)
+        assert.equal(frame.getUint32(4, true), 0x7E0)
+        this.frames.push(bytes.slice())
+        this.receive(bytes.slice()) // gs_usb transmit echo
+        if (bytes[12] === 2 && bytes[13] === 0x3E && bytes[14] === 0) {
+            const response = new Uint8Array(20)
+            const view = new DataView(response.buffer)
+            view.setUint32(0, 0xFFFFFFFF, true)
+            view.setUint32(4, 0x7E8, true)
+            response[8] = 3
+            response.set([2, 0x7E, 0], 12)
+            this.receive(response)
+        }
+        return { status: 'ok', bytesWritten: bytes.length }
+    }
+}
+
+test('WebUSB gs_usb runs UDS through actual ISO-TP and ECUService WASM', async () => {
+    const device = new USBAdapter()
+    const savedNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { usb: {
+        getDevices: async () => [device]
+    } } })
+    globalThis.document = { baseURI: new URL('../dist/', import.meta.url).href }
+    const transport = new GSUSB()
+    try {
+        await transport.Connect()
+        const api = new API({ type: 'E78', transport })
+        try {
+            await api.ready
+            assert.equal((await api.uds.TesterPresent()).status, 'Ok')
+            assert.equal(device.frames.length, 1)
+            assert.deepEqual(device.frames[0].slice(12, 15), Uint8Array.of(2, 0x3E, 0))
+        } finally {
+            await api.Close()
+        }
+        assert.deepEqual(device.controls.map(([request]) => request), [0, 2, 1, 2, 2])
+        assert.ok(transport.Ready())
+    } finally {
+        await transport.Close()
+        if (savedNavigator) Object.defineProperty(globalThis, 'navigator', savedNavigator)
+        else delete globalThis.navigator
+        delete globalThis.document
+    }
+})

@@ -73,10 +73,13 @@ export class WebCANService {
                 Ready: () => this.transport.Ready()
             })
             this.#timer = new module.WebTimerService()
-            this.#can = new module.CANService_SLCAN(this.#communicationService)
+            const gsUsb = this.transport.protocol === 'gs_usb'
+            this.#can = gsUsb ? new module.CANService_GSUSB(this.#communicationService) :
+                new module.CANService_SLCAN(this.#communicationService)
             this.#receiveCallback = this.transport.RegisterReceiveCallBack((_service, bytes) =>
                 this.#communicationService.Receive(bytes))
-            if(!this.#can.Initialize(this.bitRate)) throw new RangeError(`Unsupported SLCAN bit rate: ${this.bitRate}`)
+            if (gsUsb) await this.transport.Configure(this.bitRate)
+            else if(!this.#can.Initialize(this.bitRate)) throw new RangeError(`Unsupported SLCAN bit rate: ${this.bitRate}`)
             await this.flushWrites()
         })()
         this.#connecting = task
@@ -117,8 +120,10 @@ export class WebCANService {
             await Promise.all([...this.#endpoints.values()].map(endpoint => endpoint.Close()))
             try {
                 await this.flushWrites()
-                if (this.#can && this.transport.Ready())
-                    await this.transport.Send(new Uint8Array([67, 13])) // C\r closes SLCAN.
+                if (this.#can && this.transport.Ready()) {
+                    if (this.transport.protocol === 'gs_usb') await this.transport.StopCAN()
+                    else await this.transport.Send(new Uint8Array([67, 13])) // C\r closes SLCAN.
+                }
             }
             finally {
                 this.#destroy()

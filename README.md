@@ -6,7 +6,7 @@ Browser application for reading and flashing ECU firmware using ECUService.
 Kernel downloads, image validation, shadow backups, block selection, and
 verification are shared by the standalone and embedded builds.
 
-## Standalone Web Serial
+## Standalone CAN adapters
 
 ```sh
 git clone --recurse-submodules https://github.com/FL0WL0W/ECU-Flasher-GUI.git
@@ -23,17 +23,37 @@ SDK to reuse it. The generated modules are in `dist/wasm/`; the entire
 `dist/` directory can be served by a static HTTPS server. Local development
 uses localhost, which browsers treat as a secure context.
 
-In a browser supporting Web Serial, select the serial baud rate, connect an
-SLCAN adapter, and choose an ECU. The adapter is configured for 500 kbit/s CAN.
+In Chrome or Edge, select either SLCAN (Web Serial) or CANable / candleLight
+(WebUSB), connect the adapter, and choose an ECU. The SLCAN serial baud rate
+is configurable. Both transports configure the CAN channel for 500 kbit/s.
 E38, E39/E39A, E67, E78 and E92/E92A stock firmware operations are available.
 Shadow backups remain available. BAM bootpin recovery and GPEC2A require
 adapter-specific CAN bitrates and confirmed frame transmission beyond standard
 SLCAN, so those recovery operations are available through the WiCAN platform.
 
+CANable adapters must run gs_usb-compatible candleLight firmware. For
+CANable 2.0, select the candleLight firmware from the
+[CANable updater](https://canable.io/updater/canable2.html). Windows uses
+WinUSB, which candleLight's USB compatibility descriptors normally install
+automatically. On Linux, the kernel's gs_usb driver usually binds the adapter
+to SocketCAN. Install the included rule to give local users access to USB and
+unbind the gs_usb interface when it connects:
+
+```sh
+sudo install -m 0644 linux/60-ecu-flasher-canable.rules /etc/udev/rules.d/
+sudo udevadm control --reload-rules
+```
+
+Unplug and reconnect the adapter. The rule applies to devices with USB ID
+1d50:606f. Remove the rule and reconnect the device when you want to use
+SocketCAN again. For snap Chromium, connect its raw-usb interface if needed
+(`sudo snap connect chromium:raw-usb`). The GUI displays these instructions
+on Linux when CANable is selected.
+
 The firmware workflow calls the same ECU/UDS API in both builds. On the
-standalone build, SLCAN and ISO-TP run in EmbeddedIOServices WebAssembly;
+standalone build, SLCAN, gs_usb CAN framing and ISO-TP run in WebAssembly;
 ECUService and UDS run in a separate Asyncify-enabled WebAssembly module.
-A serial connection is explicitly selected before starting an ECU session.
+A USB or serial connection is explicitly selected before starting an ECU session.
 
 ## Embedding in another application
 
@@ -68,7 +88,7 @@ functionality, and gzip assets are emitted under its output directory.
 ## Tests
 
 `npm test` checks the shared HTTP API, firmware workflows and build
-assets. `npm run test:serial` checks simulated SLCAN traffic through the
+assets. `npm run test:serial` checks simulated SLCAN and gs_usb traffic through the
 actual compiled WASM modules. Both require a completed production build.
 
 ## Sources
