@@ -1,15 +1,15 @@
 import { APIError, ECU_METHODS, UDS_METHODS, binaryBytes, toHex } from './api.js'
 import Serial from './CommunicationService/CommunicationService_Serial.js'
 import GSUSB from './CommunicationService/CommunicationService_GSUSB.js'
-import { WebCANService } from './CommunicationService/CommunicationService_WebAssembly.js'
+import { normalizePassword } from './recovery.js'
+import { WebCANService, loadWebAssemblyModule } from './CommunicationService/CommunicationService_WebAssembly.js'
 
 const types = { GMCAN: 0, E38: 1, E78: 2, E92: 3, E39: 4, E67: 5 }
+const recoveryTypes = ['E39', 'E78', 'E92', 'GPEC2A']
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 let adapter
 let active
-const loadModule = async () => {
-    const { default: create } = await import(/* webpackIgnore: true */ new URL('wasm/ecu-service.mjs', document.baseURI).href)
-    return create()
-}
+const loadModule = () => loadWebAssemblyModule('ecu-service.mjs')
 const byteFields = ['data', 'payload', 'parameters', 'key', 'nodeIdentification', 'definition', 'controlState', 'optionRecord', 'eventWindow']
 
 export class API {
@@ -23,41 +23,124 @@ export class API {
         this.ready = this.open()
     }
     async open() {
-        const { type = 'E78', baudRate = 500000, txId = 0x7E0, rxId = 0x7E8, mode = 'stock', extended = false,
-            responseTimeoutMs = 1000, responsePendingTimeoutMs = 10000 } = this.options
-        if (mode !== 'stock' || !(type in types) || extended) throw new Error('This adapter session supports stock ECUs with standard CAN identifiers only.')
+        const { type = 'E78', baudRate = 500000, mode = 'stock', extended = false, bamBookE = false, bamAutobaud = false } = this.options
+        if (extended || (mode === 'stock' ? !(type in types) :
+            mode !== 'bam' || !bamBookE || !recoveryTypes.includes(type)))
+            throw new Error('Unsupported ECU session or recovery mode.')
         const transport = this.options.transport || adapter
         if (!transport?.Ready()) throw new Error('Connect a CAN adapter first.')
+        if (mode === 'bam') {
+            if (transport.protocol !== 'gs_usb') throw new Error('Select a CANable adapter for BAM recovery.')
+            const rates = { E39: [400000], E78: [200000], E92: [200000, 100000], GPEC2A: [100000, 200000, 250000, 400000] }
+            if (!rates[type].includes(baudRate) || (bamAutobaud && (type !== 'GPEC2A' || baudRate !== 200000)))
+                throw new Error('Unsupported BAM recovery bitrate.')
+        }
         if (active) throw new Error('Another ECU session is active.')
         active = this
+        this.adapter = transport
         try {
-            this.can = new WebCANService(transport, { bitRate: baudRate, closeTransport: false })
-            this.transport = this.can.GetISOTPService(rxId, txId)
-            const [module] = await Promise.all([(this.options.moduleFactory || loadModule)(), this.transport.Connect()])
-            this.module = module
-            this.bridge = new module.WebCommunicationService({
-                Ready: () => !this.error && !this.writes.size && this.transport.Ready(),
-                Send: bytes => {
-                    const write = this.transport.Send(bytes.slice())
-                    this.writes.add(write)
-                    write.then(() => this.writes.delete(write), error => { this.error = error; this.writes.delete(write) })
-                }
-            })
-            const address = module.CommunicationServiceAddress(this.bridge)
-            this.callback = this.transport.RegisterReceiveCallBack((_service, bytes) => {
-                if (bytes[0] === 0x7F && bytes.length >= 3) this.rejection = { requestService: bytes[1], negativeResponseCode: bytes[2] }
-                const pointer = module._malloc(bytes.length)
-                try {
-                    module.HEAPU8.set(bytes, pointer)
-                    module._ECUReceive(address, pointer, bytes.length)
-                } finally { module._free(pointer) }
-                return bytes.length
-            })
-            this.native = new module.ECUService(types[type], this.bridge, responseTimeoutMs, 10000, responsePendingTimeoutMs)
+            this.module = await (this.options.moduleFactory || loadModule)()
+            // A legacy gs_usb adapter can retransmit an unacknowledged frame
+            // indefinitely. Do not probe at 500 kbit/s while the ROM is at its
+            // boot bitrate. A recovery session starts directly at that rate.
+            if (mode === 'stock') await this.openDiagnostic(baudRate)
         } catch (error) {
             await this.cleanup()
             throw error
         }
+    }
+    attachBridge(transport, diagnostic = false) {
+        const module = this.module
+        this.bridge = new module.WebCommunicationService({
+            Ready: () => !this.error && (!diagnostic || !this.writes.size) && transport.Ready(),
+            Send: bytes => {
+                const write = transport.Send(bytes.slice())
+                this.writes.add(write)
+                write.then(() => this.writes.delete(write), error => { this.error = error; this.writes.delete(write) })
+            }
+        })
+        const address = module.CommunicationServiceAddress(this.bridge)
+        this.bridgeTransport = transport
+        this.callback = transport.RegisterReceiveCallBack((_service, bytes) => {
+            if (diagnostic && bytes[0] === 0x7F && bytes.length >= 3)
+                this.rejection = { requestService: bytes[1], negativeResponseCode: bytes[2] }
+            const pointer = module._malloc(bytes.length)
+            try {
+                module.HEAPU8.set(bytes, pointer)
+                module._ECUReceive(address, pointer, bytes.length)
+            } finally { module._free(pointer) }
+            return bytes.length
+        })
+    }
+    async openDiagnostic(bitRate) {
+        const { type = 'E78', txId = 0x7E0, rxId = 0x7E8,
+            responseTimeoutMs = 1000, responsePendingTimeoutMs = 10000 } = this.options
+        this.can = new WebCANService(this.adapter, { bitRate, closeTransport: false })
+        this.transport = this.can.GetISOTPService(rxId, txId)
+        await this.transport.Connect()
+        this.attachBridge(this.transport, true)
+        this.native = new this.module.ECUService(types[type] ?? types.GMCAN,
+            this.bridge, responseTimeoutMs, 10000, responsePendingTimeoutMs)
+    }
+    detachBridge() {
+        if (this.callback !== undefined) this.bridgeTransport.UnRegisterReceiveCallBack(this.callback)
+        this.callback = undefined
+        this.native?.delete()
+        this.bridge?.delete()
+        this.native = this.bridge = this.bridgeTransport = undefined
+    }
+    async closeDiagnostic() {
+        this.detachBridge()
+        try { await this.can?.Close() }
+        finally { this.can = this.transport = undefined }
+    }
+    LoadBookEKernel(kernel) {
+        return this.enqueue(async () => {
+            if (this.options.mode !== 'bam' || !this.options.bamBookE)
+                throw new Error('Open a Book E recovery session first.')
+            const { type, baudRate, bamAutobaud } = this.options
+            const password = binaryBytes(normalizePassword(this.options.shadowPassword))
+            const bytes = binaryBytes(kernel)
+            await this.closeDiagnostic()
+            await this.adapter.Configure(baudRate, { oneShot: true })
+            let result
+            try {
+                if (bamAutobaud) {
+                    const wake = new Uint8Array(20)
+                    new DataView(wake.buffer).setUint32(0, 0xFFFFFFFE, true)
+                    await this.adapter.Send(wake)
+                    await sleep(20)
+                    // Firmware lacking one-shot may still have an unacknowledged
+                    // wake frame queued. Reset the channel before sending the password.
+                    await this.adapter.Configure(baudRate, { oneShot: true })
+                }
+                this.attachBridge(this.adapter)
+                result = await this.module.LoadBookEKernel(type, this.bridge, password, bytes)
+                await Promise.all(this.writes)
+                if (this.error) throw this.error
+                if (!result.complete) {
+                    const fallback = type === 'E92' && baudRate === 200000 &&
+                        !result.sblLoaded && result.failure.includes('password echo timeout')
+                    throw new APIError(result.failure || 'BAM echo verification failed', {
+                        ...result, stage: result.sblLoaded ? 'Book E kernel upload' : 'BAM SBL upload',
+                        recoveryBaudFallback: fallback
+                    })
+                }
+            } finally {
+                this.detachBridge()
+                await this.adapter.StopCAN()
+            }
+            await this.openDiagnostic(500000)
+            const deadline = Date.now() + 5000
+            do {
+                const probe = await this.native.ProbeKernel()
+                await Promise.all(this.writes)
+                if (this.error) throw this.error
+                if (probe.running) return { ...result, ok: true }
+                await sleep(50)
+            } while (Date.now() < deadline)
+            throw new APIError('BAM upload completed but the programming kernel did not respond at 500 kbit/s.')
+        }, 'LoadBookEKernel')
     }
     enqueue(action, operation) {
         if (this.closing) return Promise.reject(new Error('Session is closed'))
@@ -85,12 +168,16 @@ export class API {
     call(family, method, params = {}) {
         return this.enqueue(async () => {
             if (family === 'ecu') {
+                if (method === 'ProbeKernel' && this.options.mode === 'bam' && !this.native)
+                    return { running: false, errorCode: 0 }
+                if (!this.native) throw new Error('Programming kernel is unavailable.')
                 const args = method === 'SuppressBroadcastMessages' ? [params.suppress] :
                     method === 'ReadMemory' ? [params.address, params.length] :
                     method === 'WriteMemory' ? [params.address, binaryBytes(params.data)] :
                     method === 'ExecuteMemory' ? [params.address] : []
                 return this.native[method](...args)
             }
+            if (!this.native) throw new Error('Programming kernel is unavailable.')
             if (method === 'GetFlashLayout') {
                 this.flashBlocks = flashLayout(this.options.type || 'E78')
                 return { blocks: this.flashBlocks }
@@ -124,10 +211,7 @@ export class API {
     WriteMemory(address, data) { return this.ecu.WriteMemory({ address, data }) }
     ExecuteMemory(address) { return this.ecu.ExecuteMemory({ address }) }
     async cleanup() {
-        if (this.callback !== undefined) this.transport.UnRegisterReceiveCallBack(this.callback)
-        this.native?.delete()
-        this.bridge?.delete()
-        try { await this.can?.Close() }
+        try { await this.closeDiagnostic() }
         finally { if (active === this) active = undefined }
     }
     Close() {
@@ -154,8 +238,10 @@ export const apiFactory = options => new API(options)
 const serialBaudRates = [9600, 19200, 38400, 57600, 115200, 230400, 250000, 460800, 500000, 921600, 1000000, 2000000]
 const baudRateStorageKey = 'ECUFlasher.SerialBaudRate'
 const adapterStorageKey = 'ECUFlasher.AdapterType'
+export let supportsRecovery = false
+try { supportsRecovery = localStorage.getItem(adapterStorageKey) === 'gs_usb' } catch { /* Browser storage is optional. */ }
 
-export function initExtension(document, isBusy) {
+export function initExtension(document, isBusy, onCapabilitiesChange = () => {}) {
     const panel = document.createElement('section')
     panel.className = 'panel'
     panel.innerHTML = `<h2>CAN adapter</h2>
@@ -186,6 +272,8 @@ sudo udevadm control --reload-rules</code></pre>
     const updateAdapter = () => {
         serialOptions.hidden = adapterType.value === 'gs_usb'
         linuxTip.hidden = !(adapterType.value === 'gs_usb' && isLinux)
+        supportsRecovery = adapterType.value === 'gs_usb'
+        onCapabilitiesChange()
     }
     try {
         const saved = localStorage.getItem(adapterStorageKey)
@@ -230,5 +318,3 @@ sudo udevadm control --reload-rules</code></pre>
         }
     })
 }
-
-export const supportsRecovery = false

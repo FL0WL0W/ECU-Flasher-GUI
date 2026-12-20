@@ -93,13 +93,14 @@ export default class CommunicationService_GSUSB extends ICommunicationService {
             throw new Error(`gs_usb control request ${request} failed.`)
     }
 
-    async Configure(bitRate) {
+    async Configure(bitRate, { oneShot = false } = {}) {
         if (!this.Ready()) throw new Error('CANable is disconnected.')
         await this.StopCAN()
         const result = await this.#device.controlTransferIn(this.#setup(4), 40)
         if (result.status !== 'ok' || result.data?.byteLength !== 40) throw new Error('Could not read CAN bit timing limits.')
         await this.#controlOut(1, bitTiming(result.data, bitRate))
-        await this.#controlOut(2, words(1, 0))
+        const flags = oneShot && (result.data.getUint32(0, true) & 8) ? 8 : 0
+        await this.#controlOut(2, words(1, flags))
         this.#started = true
     }
 

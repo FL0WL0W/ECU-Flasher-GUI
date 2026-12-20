@@ -178,7 +178,7 @@ async function openKernelSession(profile, { kernelMetadata, fetchImpl, apiFactor
             } catch (error) {
                 const reset = error.restartUpload === true
                 const bamFailed = error.httpStatus === 502 && error.stage === 'BAM SBL upload'
-                const useE92Fallback = bamFailed && profile.type === 'E92'
+                const useE92Fallback = (bamFailed || error.recoveryBaudFallback === true) && profile.type === 'E92'
                 const streamInterrupted = error.httpStatus === 502 && error.frames > error.sblEchoedFrames
                 const fixedRate = profile.type === 'E39' || profile.type === 'E78'
                 const retryFixedRate = fixedRate && (bamFailed || streamInterrupted)

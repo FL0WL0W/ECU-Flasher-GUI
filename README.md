@@ -27,9 +27,14 @@ In Chrome or Edge, select either SLCAN (Web Serial) or CANable / candleLight
 (WebUSB), connect the adapter, and choose an ECU. The SLCAN serial baud rate
 is configurable. Both transports configure the CAN channel for 500 kbit/s.
 E38, E39/E39A, E67, E78 and E92/E92A stock firmware operations are available.
-Shadow backups remain available. BAM bootpin recovery and GPEC2A require
-adapter-specific CAN bitrates and confirmed frame transmission beyond standard
-SLCAN, so those recovery operations are available through the WiCAN platform.
+Shadow backups remain available. Selecting CANable also enables BAM Book E
+bootpin recovery for E39, E78, E92 and GPEC2A. Power-cycle the ECU with its boot
+straps set before starting a recovery session. The browser uses ECUService to
+verify each ROM/SBL echo at the recovery CAN rate, then switches to 500 kbit/s
+and probes the programming kernel before starting firmware operations. The
+adapter's USB transmit echo does not substitute for the ECU's echo. If the
+adapter advertises one-shot transmission it is enabled for BAM. SLCAN
+continues to support stock firmware operations.
 
 CANable adapters must run gs_usb-compatible candleLight firmware. For
 CANable 2.0, select the candleLight firmware from the

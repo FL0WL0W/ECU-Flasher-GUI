@@ -10,7 +10,8 @@ import { PROFILES, validateImage } from './profiles.js'
 import { flashFirmware, readFirmware } from './flash.js'
 
 const kernels = { E38: MPC561_KERNEL, E39: E39_KERNEL, E67: E67_KERNEL, E78: E78_KERNEL, E92: E92_KERNEL, GPEC2A: GPEC2A_KERNEL }
-const ecuTypes = Object.keys(kernels).filter(type => kernels[type] && (supportsRecovery || !PROFILES[type].recoveryOnly))
+const availableECUTypes = () => Object.keys(kernels).filter(type => kernels[type] && (supportsRecovery || !PROFILES[type].recoveryOnly))
+let ecuTypes = availableECUTypes()
 const el = id => document.getElementById(id)
 const baseURL = new URL('.', document.baseURI).href.replace(/\/$/, '')
 // Developer-console override, deliberately reset on every page load.
@@ -92,7 +93,7 @@ function update() {
     el('recovery-add-form').hidden = !bamRecovery
     el('bootpin-recovery').hidden = !bamRecovery
     const bookEHint = el('bam-booke-recovery');
-    bookEHint.hidden = !profile.bookERecovery;
+    bookEHint.hidden = !bamRecovery || !profile.bookERecovery;
     bookEHint.textContent = profile.type === 'E39' || profile.type === 'E78'
         ? `Bootpin recovery loads the SBL and kernel at ${profile.bamBaudRate / 1000} kbit/s. The kernel then switches to 500 kbit/s.`
         : 'Book E recovery loads the SBL and kernel at fixed 200 kbit/s, with 100 kbit/s fallback. The kernel then switches to 500 kbit/s.';
@@ -224,4 +225,10 @@ update()
 // Complete API client available for browser integrations and diagnostics.
 window.ECUFlasherAPI = API
 
-initExtension(document, () => busy)
+initExtension(document, () => busy, () => {
+    ecuTypes = availableECUTypes()
+    const type = select.value
+    select.options = ecuTypes.map(value => ({ name: PROFILES[value].label ?? value, value }))
+    if (!ecuTypes.includes(type)) select.value = 'E78'
+    else update()
+})

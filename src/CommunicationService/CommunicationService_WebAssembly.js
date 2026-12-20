@@ -1,9 +1,20 @@
 import ICommunicationService from './ICommunicationService.js'
 
+export async function loadWebAssemblyModule(name) {
+    const version = typeof WASM_ASSET_VERSION === 'string' ? WASM_ASSET_VERSION : ''
+    const base = new URL('wasm/', document.baseURI)
+    const assetURL = file => {
+        const url = new URL(file, base)
+        if (version) url.searchParams.set('v', version)
+        return url.href
+    }
+    const { default: createModule } = await import(/* webpackIgnore: true */ assetURL(name))
+    return createModule(version ? { locateFile: assetURL } : {})
+}
+
 let modulePromise
 export function loadEmbeddedIOServices() {
-    modulePromise ??= import(/* webpackIgnore: true */ new URL('wasm/embedded-io.mjs', document.baseURI).href)
-        .then(({ default: createModule }) => createModule())
+    modulePromise ??= loadWebAssemblyModule('embedded-io.mjs')
         .catch(error => { modulePromise = undefined; throw error })
     return modulePromise
 }

@@ -68,11 +68,11 @@ class USBAdapter {
         if (resolve) resolve(result)
         else this.queued.push(result)
     }
-    receiveCAN(data) {
+    receiveCAN(data, id = 0x7E8) {
         const response = new Uint8Array(20)
         const view = new DataView(response.buffer)
         view.setUint32(0, 0xFFFFFFFF, true)
-        view.setUint32(4, 0x7E8, true)
+        view.setUint32(4, id, true)
         response[8] = data.length
         response.set(data, 12)
         this.receive(response)
@@ -140,4 +140,132 @@ test('WebUSB gs_usb runs UDS through actual ISO-TP and ECUService WASM', async (
         else delete globalThis.navigator
         delete globalThis.document
     }
+})
+
+class BAMAdapter extends USBAdapter {
+    rates = []
+    sblBytes = 0
+    streamFrames = 0
+    kernelReady = false
+    passwordFrames = 0
+    wakeFrames = 0
+
+    constructor({ failure, adapterEcho = true } = {}) {
+        super()
+        this.failure = failure
+        this.adapterEcho = adapterEcho
+    }
+
+    async controlTransferOut(setup, bytes) {
+        if (setup.request === 1) {
+            const [prop, seg1, seg2, , prescaler] = new Uint32Array(bytes.buffer, bytes.byteOffset, 5)
+            this.rates.push(170000000 / ((1 + prop + seg1 + seg2) * prescaler))
+        }
+        return super.controlTransferOut(setup, bytes)
+    }
+
+    async transferOut(endpoint, bytes) {
+        assert.equal(endpoint, 2)
+        const frame = new DataView(bytes.buffer, bytes.byteOffset, 20)
+        const id = frame.getUint32(4, true)
+        const data = bytes.slice(12, 12 + bytes[8])
+        this.frames.push(bytes.slice())
+        // Firmware transmit echo indicates enqueue, not confirmed CAN transmission.
+        if (id === 0x7E0 || this.adapterEcho) this.receive(bytes.slice())
+        if (id === 0) this.wakeFrames++
+        if (id === 0x7E0 && data[0] === 3 && data[1] === 0x22) {
+            if (this.kernelReady) this.receiveCAN([7, 0x62, 0xF1, 0xA0, 0x4D, 0x50, 0x4B, 1])
+        } else if (id === 0x11 && !this.sblSize) {
+            this.passwordFrames++
+            if (this.failure !== 'no-ecu-echo')
+                this.receiveCAN(this.failure === 'mismatch' ? Uint8Array.of(0, ...data.slice(1)) : data, 1)
+        } else if (id === 0x12) {
+            const header = new DataView(data.buffer, data.byteOffset, data.length)
+            this.sblAddress = header.getUint32(0)
+            this.sblSize = header.getUint32(4) & 0x7FFFFFFF
+            assert.ok(header.getUint32(4) & 0x80000000)
+            this.receiveCAN(data, 2)
+        } else if (id === 0x13) {
+            this.sblBytes += data.length
+            this.receiveCAN(data, 3)
+        } else if (id === 0x11 && this.sblSize) {
+            assert.equal(this.sblBytes, this.sblSize)
+            this.streamFrames++
+            this.receiveCAN(data, 0x31)
+            if (this.streamFrames === (0xC000 + 200) / 8) this.kernelReady = true
+        }
+        return { status: 'ok', bytesWritten: bytes.length }
+    }
+}
+
+async function withBAMAdapter(device, action, options = {}) {
+    const savedNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { usb: {
+        getDevices: async () => [device]
+    } } })
+    globalThis.document = { baseURI: new URL('../dist/', import.meta.url).href }
+    const transport = new GSUSB()
+    try {
+        await transport.Connect()
+        const api = new API({ type: 'E78', transport, mode: 'bam', bamBookE: true, baudRate: 200000,
+            shadowPassword: '12345678ABCDEF01', ...options })
+        try {
+            await api.ready
+            await action(api)
+        } finally {
+            await api.Close()
+        }
+    } finally {
+        await transport.Close()
+        if (savedNavigator) Object.defineProperty(globalThis, 'navigator', savedNavigator)
+        else delete globalThis.navigator
+        delete globalThis.document
+    }
+}
+
+test('CANable Book E recovery advances only on ECU echoes and switches to kernel CAN rate', async () => {
+    const device = new BAMAdapter({ adapterEcho: false })
+    await withBAMAdapter(device, async api => {
+        assert.equal((await api.ecu.ProbeKernel()).running, false)
+        const result = await api.LoadBookEKernel(Uint8Array.of(1, 2, 3, 4))
+        assert.equal(result.complete, true)
+        assert.equal(result.frames, (0xC000 + 200) / 8)
+        assert.equal(result.sblEchoedFrames, result.frames)
+        assert.equal(device.sblAddress, 0x40013000)
+        assert.deepEqual(device.rates, [200000, 500000])
+        assert.equal((await api.ecu.ProbeKernel()).running, true)
+    })
+})
+
+for (const failure of ['mismatch', 'no-ecu-echo']) {
+    test(`CANable BAM aborts on ${failure} even when its own transmit echo is received`, async () => {
+        const device = new BAMAdapter({ failure })
+        await withBAMAdapter(device, async api => {
+            await assert.rejects(api.LoadBookEKernel(Uint8Array.of(1, 2, 3, 4)), /echo mismatch|echo timeout/)
+            assert.equal(device.passwordFrames, 1)
+            assert.equal(device.sblBytes, 0)
+            assert.equal(device.streamFrames, 0)
+            assert.deepEqual(device.rates, [200000])
+        })
+    })
+}
+
+test('GPEC2A autobaud wakes at 200 kbit/s and clears queued wake before password', async () => {
+    const device = new BAMAdapter({ failure: 'no-ecu-echo' })
+    await withBAMAdapter(device, async api => {
+        assert.equal((await api.ecu.ProbeKernel()).running, false)
+        await assert.rejects(api.LoadBookEKernel(Uint8Array.of(1, 2, 3, 4)), /echo timeout/)
+        assert.equal(device.wakeFrames, 1)
+        assert.equal(device.passwordFrames, 1)
+        assert.deepEqual(device.rates, [200000, 200000])
+        assert.ok(device.frames.every(frame => new DataView(frame.buffer).getUint32(4, true) !== 0x7E0))
+    }, { type: 'GPEC2A', bamAutobaud: true })
+})
+
+test('E92 can fall back to 100 kbit/s only on the initial password echo timeout', async () => {
+    const device = new BAMAdapter({ failure: 'no-ecu-echo' })
+    await withBAMAdapter(device, async api => {
+        await assert.rejects(api.LoadBookEKernel(Uint8Array.of(1, 2, 3, 4)),
+            error => error.recoveryBaudFallback === true)
+    }, { type: 'E92' })
 })

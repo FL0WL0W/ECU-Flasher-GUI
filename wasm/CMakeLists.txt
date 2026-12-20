@@ -27,7 +27,7 @@ target_link_options(embedded-io PRIVATE
 set_target_properties(embedded-io PROPERTIES SUFFIX ".mjs")
 
 # Keep Asyncify suspension isolated from synchronous CAN/ISO-TP Embind calls.
-add_executable(ecu-service ECUServiceBindings.cpp flash_stream.cpp)
+add_executable(ecu-service ECUServiceBindings.cpp BAMBindings.cpp flash_stream.cpp)
 target_link_libraries(ecu-service PRIVATE EmbeddedIOServicesWeb ECUService)
 target_link_options(ecu-service PRIVATE
     --bind --no-entry
@@ -39,3 +39,4 @@ target_link_options(ecu-service PRIVATE
 set_target_properties(ecu-service PROPERTIES SUFFIX ".mjs")
 
 target_compile_options(ecu-service PRIVATE -fexceptions)
+target_compile_options(ECUService PRIVATE -fexceptions)

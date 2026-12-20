@@ -1,5 +1,6 @@
 const path = require('node:path')
 const fs = require('node:fs')
+const { createHash } = require('node:crypto')
 const webpack = require('webpack')
 const HtmlWebpackPlugin = require('html-webpack-plugin')
 const MiniCssExtractPlugin = require('mini-css-extract-plugin')
@@ -60,9 +61,17 @@ module.exports = async (env, argv, platform = {}) => {
         ] },
         plugins: [
             ...wasm,
+            ...wasm.map(plugin => new webpack.DefinePlugin({
+                WASM_ASSET_VERSION: webpack.DefinePlugin.runtimeValue(() => {
+                    const hash = createHash('sha256')
+                    for (const name of ['embedded-io.mjs', 'embedded-io.wasm', 'ecu-service.mjs', 'ecu-service.wasm'])
+                        hash.update(fs.readFileSync(path.join(plugin.output, name)))
+                    return JSON.stringify(hash.digest('hex').slice(0, 16))
+                }, true)
+            })),
             new ReleaseAssetPlugin(kernels),
             new MiniCssExtractPlugin({ filename: 'app.css' }),
-            new HtmlWebpackPlugin({ template: path.resolve(__dirname, 'src/index.html'), title: platform.title || 'ECU Flasher', brand: platform.brand || 'ECU', brandMark: platform.brandMark || 'E', extensionHtml: platform.html || '' }),
+            new HtmlWebpackPlugin({ hash: !platform.entry, template: path.resolve(__dirname, 'src/index.html'), title: platform.title || 'ECU Flasher', brand: platform.brand || 'ECU', brandMark: platform.brandMark || 'E', extensionHtml: platform.html || '' }),
             ...(argv.mode === 'production' ? [
                 { apply(compiler) {
                     compiler.hooks.beforeRun.tap('CleanGzipOutput', () => fs.rmSync(path.resolve(outputRoot, 'distGZ'), { recursive: true, force: true }))
