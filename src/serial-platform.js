@@ -16,6 +16,7 @@ export class API {
         this.options = options
         this.queue = Promise.resolve()
         this.writes = new Set()
+        this.flashBlocks = []
         this.ecu = Object.fromEntries(ECU_METHODS.map(method => [method, params => this.call('ecu', method, params)]))
         this.uds = Object.fromEntries(UDS_METHODS.map(method => [method, params => this.call('uds', method, params)]))
         this.ready = this.open()
@@ -24,13 +25,14 @@ export class API {
         const { type = 'E78', baudRate = 500000, txId = 0x7E0, rxId = 0x7E8, mode = 'stock', extended = false,
             responseTimeoutMs = 1000, responsePendingTimeoutMs = 10000 } = this.options
         if (mode !== 'stock' || !(type in types) || extended) throw new Error('This SLCAN session supports stock ECUs with standard CAN identifiers only.')
-        if (!serial?.Ready()) throw new Error('Connect an SLCAN adapter first.')
+        const transport = this.options.transport || serial
+        if (!transport?.Ready()) throw new Error('Connect an SLCAN adapter first.')
         if (active) throw new Error('Another ECU session is active.')
         active = this
-        this.can = new WebCANService(serial, { bitRate: baudRate, closeTransport: false })
-        this.transport = this.can.GetISOTPService(rxId, txId)
         try {
-            const [module] = await Promise.all([loadModule(), this.transport.Connect()])
+            this.can = new WebCANService(transport, { bitRate: baudRate, closeTransport: false })
+            this.transport = this.can.GetISOTPService(rxId, txId)
+            const [module] = await Promise.all([(this.options.moduleFactory || loadModule)(), this.transport.Connect()])
             this.module = module
             this.bridge = new module.WebCommunicationService({
                 Ready: () => !this.error && !this.writes.size && this.transport.Ready(),
@@ -42,6 +44,7 @@ export class API {
             })
             const address = module.CommunicationServiceAddress(this.bridge)
             this.callback = this.transport.RegisterReceiveCallBack((_service, bytes) => {
+                if (bytes[0] === 0x7F && bytes.length >= 3) this.rejection = { requestService: bytes[1], negativeResponseCode: bytes[2] }
                 const pointer = module._malloc(bytes.length)
                 try {
                     module.HEAPU8.set(bytes, pointer)
@@ -59,13 +62,15 @@ export class API {
         if (this.closing) return Promise.reject(new Error('Session is closed'))
         const pending = this.queue.then(async () => {
             await this.ready
+            this.rejection = undefined
             const result = await action()
             await Promise.all(this.writes)
             if (this.error) throw this.error
             const errorCode = typeof result === 'number' ? result : result.errorCode
-            if (errorCode) throw new APIError('ECU error ' + errorCode, { errorCode })
-            if (result.status) throw new APIError('UDS error ' + result.status, { status: ['Ok', 'Timeout', 'NegativeResponse', 'InvalidArgument', 'CompressionError'][result.status], negativeResponseCode: result.code })
-            return typeof result === 'number' ? { ok: true, errorCode: result } : { ...result, ok: true }
+            if (errorCode) throw new APIError('ECU error ' + errorCode, { errorCode, ...this.rejection })
+            if (result.status) throw new APIError('UDS error ' + result.status, { status: ['Ok', 'Timeout', 'NegativeResponse', 'InvalidArgument', 'CompressionError'][result.status], negativeResponseCode: result.code, stage: result.stage })
+            return typeof result === 'number' ? { ok: true, errorCode: result } :
+                { ...result, ...(result.status === 0 ? { status: 'Ok', negativeResponseCode: 0 } : {}), ok: true }
         })
         this.queue = pending.catch(() => {})
         return pending
@@ -79,7 +84,10 @@ export class API {
                     method === 'ExecuteMemory' ? [params.address] : []
                 return this.native[method](...args)
             }
-            if (method === 'GetFlashLayout') return { blocks: flashLayout(this.options.type) }
+            if (method === 'GetFlashLayout') {
+                this.flashBlocks = flashLayout(this.options.type || 'E78')
+                return { blocks: this.flashBlocks }
+            }
             const input = { ...params }
             for (const key of byteFields) if (input[key] != null) input[key] = binaryBytes(input[key])
             if (input.identifiers != null && method !== 'ReadDataByIdentifier') input.identifiers = binaryBytes(input.identifiers)
@@ -88,13 +96,26 @@ export class API {
                 if (input.size != null) input.size = BigInt(input.size)
             }
             const result = await this.native.CallUDS(method, input)
-            if (result.blocks) for (const block of result.blocks) block.sha256 = toHex(block.sha256)
+            if (result.blocks && result.status === 0) {
+                for (const block of result.blocks) block.sha256 = toHex(block.sha256)
+                this.flashBlocks = result.blocks
+            }
             return result
         })
     }
     FlashBlock({ blockId, address, data }) {
-        return this.enqueue(() => this.native.FlashBlock(blockId, address, binaryBytes(data)))
+        return this.enqueue(() => {
+            const bytes = binaryBytes(data)
+            if (!this.flashBlocks.some(block => block.id === blockId && block.address === address && block.length === bytes.length))
+                throw new Error('Request a matching flash block map before programming.')
+            return this.native.FlashBlock(blockId, address, bytes)
+        })
     }
+    Connect() { return this.ecu.Connect() }
+    UnlockECU() { return this.ecu.UnlockECU() }
+    EnableProgrammingMode() { return this.ecu.EnableProgrammingMode() }
+    WriteMemory(address, data) { return this.ecu.WriteMemory({ address, data }) }
+    ExecuteMemory(address) { return this.ecu.ExecuteMemory({ address }) }
     async cleanup() {
         if (this.callback !== undefined) this.transport.UnRegisterReceiveCallBack(this.callback)
         this.native?.delete()
@@ -131,7 +152,7 @@ export function initExtension(document, isBusy) {
     const button = panel.querySelector('#serial-connect')
     const status = panel.querySelector('#serial-status')
     button.addEventListener('click', async () => {
-        if (isBusy()) return
+        if (isBusy() || active) return
         button.disabled = true
         try {
             if (serial?.Ready()) { await serial.Close(); status.textContent = 'Disconnected'; button.textContent = 'Connect' }

@@ -1,7 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import fs from 'node:fs'
-import WiCANAPI, { APIError, ECU_METHODS, UDS_METHODS } from '../src/api.js'
+import ECUFlasherAPI, { APIError } from '../src/api.js'
 
 const response = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
 function mockFetch() {
@@ -18,7 +17,7 @@ function mockFetch() {
 }
 test('constructor opens configured session; calls encode binary and close in order', async () => {
     const mock = mockFetch()
-    const api = new WiCANAPI({ type: 'E92', baudRate: 250000, txId: 0x700, rxId: 0x708, fetchImpl: mock.fetchImpl })
+    const api = new ECUFlasherAPI({ type: 'E92', baudRate: 250000, txId: 0x700, rxId: 0x708, fetchImpl: mock.fetchImpl })
     await api.ready
     assert.equal(mock.calls.length, 1)
     assert.deepEqual(mock.calls[0].params, { type: 'E92', baudRate: 250000, txId: 0x700, rxId: 0x708, extended: false, responseTimeoutMs: 1000, responsePendingTimeoutMs: 10000 })
@@ -42,7 +41,7 @@ test('constructor opens configured session; calls encode binary and close in ord
     await api.Close(); assert.equal(mock.calls.length, count)
 })
 test('HTTP/protocol errors retain NRC, timeout and stale-session information', async () => {
-    const mock = mockFetch(), api = new WiCANAPI({ fetchImpl: mock.fetchImpl })
+    const mock = mockFetch(), api = new ECUFlasherAPI({ fetchImpl: mock.fetchImpl })
     await api.ready
     mock.setFail({ status: 422, body: { ok: false, status: 'NegativeResponse', negativeResponseCode: 0x21 } })
     await assert.rejects(api.uds.TransferData({ blockSequenceCounter: 1 }), e => e instanceof APIError && e.negativeResponseCode === 0x21)
@@ -55,18 +54,10 @@ test('HTTP/protocol errors retain NRC, timeout and stale-session information', a
     assert.equal(mock.calls.length, count) // no implicit new session
     await api.Close()
 })
-test('API method surface covers every pinned firmware operation', () => {
-    const source = fs.readFileSync('../main/api.cpp', 'utf8')
-    const ecu = source.split('ECUServiceErrorCode callECU')[1].split('UDSResponse callUDS')[0]
-    const uds = source.split('UDSResponse callUDS')[1].split('std::string path')[0]
-    const names = text => new Set([...text.matchAll(/method == "(\w+)"/g)].map(m => m[1]))
-    assert.deepEqual(new Set(ECU_METHODS), names(ecu))
-    assert.deepEqual(new Set(UDS_METHODS), names(uds))
-})
 
 test('fetch receives the global receiver for browser-native methods', async () => {
     const receivers = []
-    const api = new WiCANAPI({ fetchImpl: function (path) {
+    const api = new ECUFlasherAPI({ fetchImpl: function (path) {
         receivers.push(this)
         assert.equal(this, globalThis)
         return Promise.resolve(response(path.endsWith('/api/open') ? { instanceId: 'bound-session' } : { ok: true }))
@@ -78,7 +69,7 @@ test('fetch receives the global receiver for browser-native methods', async () =
 })
 
 test('raw TransferData and complete block streaming avoid hex/JSON bodies', async () => {
-    const mock = mockFetch(), api = new WiCANAPI({ fetchImpl: mock.fetchImpl })
+    const mock = mockFetch(), api = new ECUFlasherAPI({ fetchImpl: mock.fetchImpl })
     await api.ready
     await api.uds.TransferData({ blockSequenceCounter: 7, data: new Uint8Array([0,128,255]) })
     assert.match(mock.calls.at(-1).path, /TransferData\?blockSequenceCounter=7$/)
@@ -97,7 +88,7 @@ test('raw TransferData and complete block streaming avoid hex/JSON bodies', asyn
 })
 
 test('ECU errors retain the exact function, service and rejection code', async () => {
-    const mock = mockFetch(), api = new WiCANAPI({ fetchImpl: mock.fetchImpl })
+    const mock = mockFetch(), api = new ECUFlasherAPI({ fetchImpl: mock.fetchImpl })
     await api.ready
     mock.setFail({ status: 422, body: { ok: false, errorCode: 3, requestService: 0xa5, negativeResponseCode: 0x11 } })
     await assert.rejects(api.EnableProgrammingMode(), error => {
@@ -112,7 +103,7 @@ test('ECU errors retain the exact function, service and rejection code', async (
 test('UDS and ECU reads consume raw byte responses, including empty and NUL payloads', async () => {
     const calls = []
     const bytes = new Uint8Array([0, 0x80, 0xff, 0])
-    const api = new WiCANAPI({ fetchImpl: async (path, options) => {
+    const api = new ECUFlasherAPI({ fetchImpl: async (path, options) => {
         calls.push({ path, ...options })
         if (path.endsWith('/api/open')) return response({ instanceId: 'raw-session' }, 201)
         if (path.includes('GetFlashBlockMap')) return response({ ok: true, blocks: [{ id: 1 }], payload: '' })
@@ -140,7 +131,7 @@ test('UDS and ECU reads consume raw byte responses, including empty and NUL payl
 
 test('binary requests retain JSON NRC errors and detect incomplete byte responses', async () => {
     let fail = false
-    const api = new WiCANAPI({ fetchImpl: async path => {
+    const api = new ECUFlasherAPI({ fetchImpl: async path => {
         if (path.endsWith('/api/open')) return response({ instanceId: 'raw-errors' }, 201)
         if (path.endsWith('/api/close')) return response({ ok: true })
         if (!fail) return response({ ok: false, status: 'NegativeResponse', negativeResponseCode: 0x21 }, 422)

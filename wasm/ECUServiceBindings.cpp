@@ -81,6 +81,7 @@ public:
         val result = val::object();
         result.set("errorCode", static_cast<int>(_ecu->QueryInformation(&info)));
         result.set("ECUVin", Bytes(info.ECUVin, sizeof(info.ECUVin)));
+        result.set("vin", std::string(reinterpret_cast<const char *>(info.ECUVin), sizeof(info.ECUVin)));
         return result;
     }
     int IncreaseCommunicationSpeed() { return _ecu->IncreaseCommunicationSpeed(); }
@@ -123,7 +124,7 @@ public:
             [](uint32_t ms) { emscripten_sleep(ms); },
             []() { return int64_t(emscripten_get_now() * 1000); }, []() {});
         val out = Response(result.response);
-        out.set("bytes", result.bytes); out.set("transfers", result.transfers);
+        out.set("stage", result.stage); out.set("bytes", result.bytes); out.set("transfers", result.transfers);
         out.set("durationMs", emscripten_get_now() - start);
         return out;
     }
@@ -167,10 +168,6 @@ public:
         else throw std::invalid_argument("Unknown UDS method");
         return result;
     }
-    val Request(uint8_t command, val input)
-    {
-        return Response(_uds.Request(command, convertJSArrayToNumberVector<uint8_t>(input)));
-    }
     val GetFlashBlockMap()
     {
         std::vector<UDSFlashBlock> blocks;
@@ -185,41 +182,7 @@ public:
         result.set("blocks", list);
         return result;
     }
-    val EraseFlashBlock(uint8_t id, uint32_t timeout)
-    {
-        // The library returns the queue acknowledgement. Also wait for the
-        // kernel's streamed completion before starting this editor's download.
-        int status = -1;
-        const auto callback = _service->RegisterReceiveCallBack(
-            [&](ICommunicationService*, const void *data, size_t length) -> size_t {
-                const auto *bytes = static_cast<const uint8_t*>(data);
-                if(length == 6 && bytes[0] == 0x71 && bytes[1] == 1 && bytes[2] == 0xFF && bytes[3] == 1 && bytes[4] == id)
-                    status = bytes[5];
-                return 0; // Let UDS consume its initial acknowledgement too.
-            });
-        UDSResponse response = _uds.QueueEraseFlashBlock(id);
-        const double deadline = emscripten_get_now() + timeout;
-        while(response.Ok() && status < 2 && emscripten_get_now() < deadline) emscripten_sleep(1);
-        _service->UnRegisterReceiveCallBack(callback);
-        if(response.Ok() && status < 2) response.status = UDSStatus::Timeout;
-        else if(response.Ok() && status != 2) response = {UDSStatus::NegativeResponse, 0x72};
-        return Response(response);
-    }
-    val RequestDownload(uint32_t address, uint32_t length)
-    {
-        val result = Response(_transfer.RequestDownload(address, length, 0));
-        result.set("maximumBlockLength", _transfer.MaximumBlockLength());
-        return result;
-    }
-    val TransferData(uint8_t sequence, val input)
-    {
-        const auto data = convertJSArrayToNumberVector<uint8_t>(input);
-        auto response = _transfer.TransferData(sequence, data);
-        if(response.Ok() && (response.payload.size() != 1 || response.payload[0] != sequence))
-            response.status = UDSStatus::InvalidArgument;
-        return Response(response);
-    }
-    val RequestTransferExit() { return Response(_transfer.RequestTransferExit()); }
+
 };
 }
 
@@ -256,10 +219,5 @@ EMSCRIPTEN_BINDINGS(ECUServices)
         .function("WriteMemory", &WebECUService::WriteMemoryBytes)
         .function("ExecuteMemory", &WebECUService::ExecuteMemory)
         .function("ResetECU", &WebECUService::ResetECU)
-        .function("Request", &WebECUService::Request)
-        .function("GetFlashBlockMap", &WebECUService::GetFlashBlockMap)
-        .function("EraseFlashBlock", &WebECUService::EraseFlashBlock)
-        .function("RequestDownload", &WebECUService::RequestDownload)
-        .function("TransferData", &WebECUService::TransferData)
-        .function("RequestTransferExit", &WebECUService::RequestTransferExit);
+        .function("GetFlashBlockMap", &WebECUService::GetFlashBlockMap);
 }
