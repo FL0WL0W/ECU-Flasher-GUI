@@ -12,6 +12,7 @@ import { flashFirmware, readFirmware } from './flash.js'
 const kernels = { E38: MPC561_KERNEL, E39: E39_KERNEL, E67: E67_KERNEL, E78: E78_KERNEL, E92: E92_KERNEL, GPEC2A: GPEC2A_KERNEL }
 const ecuTypes = Object.keys(kernels).filter(type => kernels[type] && (supportsRecovery || !PROFILES[type].recoveryOnly))
 const el = id => document.getElementById(id)
+const baseURL = new URL('.', document.baseURI).href.replace(/\/$/, '')
 // Developer-console override, deliberately reset on every page load.
 window.forceWriteEntire = false
 let busy = false, backup = null
@@ -189,7 +190,7 @@ async function runRead(recoveryOptions = {}) {
     busy = true; update(); el('progress-panel').hidden = false
     el('status').classList.remove('error'); el('phase').textContent = 'Reading'
     try {
-        const result = await readFirmware({ apiFactory, type, kernelMetadata: kernels[type], onProgress: progress, ...recoveryOptions })
+        const result = await readFirmware({ apiFactory, baseURL, type, kernelMetadata: kernels[type], onProgress: progress, ...recoveryOptions })
         download(result.image, `${type}-${result.memory}-${result.savedAt.replace(/[:.]/g, '-')}.bin`)
         el('phase').textContent = 'Read complete'
     } catch (error) {
@@ -207,7 +208,7 @@ async function run(recovery = false, recoveryOptions = {}) {
     try {
         const image = new Uint8Array(await file.arrayBuffer())
         const forceWriteEntire = window.forceWriteEntire === true
-        const result = await flashFirmware({ apiFactory, type, image, kernelMetadata: kernels[type], onProgress: progress, onBackup: showBackup,
+        const result = await flashFirmware({ apiFactory, baseURL, type, image, kernelMetadata: kernels[type], onProgress: progress, onBackup: showBackup,
             forceWriteEntire,
             ...recoveryOptions, ...(recovery ? { recoveryBackup: backup } : {}) })
         el('phase').textContent = forceWriteEntire ? 'Complete' : 'Verified'

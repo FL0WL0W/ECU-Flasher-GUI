@@ -1,6 +1,8 @@
 # ECU Flasher GUI
 
 Browser application for reading and flashing ECU firmware using ECUService.
+
+[Open the standalone GUI](https://fl0wl0w.github.io/ECU-Flasher-GUI/). GitHub Actions builds and publishes the site on every push to `main`.
 Kernel downloads, image validation, shadow backups, block selection, and
 verification are shared by the standalone and embedded builds.
 
