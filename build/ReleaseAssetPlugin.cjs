@@ -9,8 +9,11 @@ module.exports = class ReleaseAssetPlugin {
             endpoint.href = `https://api.github.com/repos/${owner}/${repository.replace(/\.git$/, '')}/releases/latest`
         }
         const get = async url => {
+            const headers = { 'User-Agent': 'ReleaseAssetPlugin', Accept: 'application/vnd.github+json' }
+            if (url === endpoint.href && endpoint.origin === 'https://api.github.com' && process.env.GITHUB_TOKEN)
+                headers.Authorization = `Bearer ${process.env.GITHUB_TOKEN}`
             const response = await fetch(url, {
-                headers: { 'User-Agent': 'ReleaseAssetPlugin', Accept: 'application/vnd.github+json' },
+                headers,
                 signal: AbortSignal.timeout(60000)
             })
             if(!response.ok) throw new Error(`Release asset download failed: ${response.status} ${url}`)

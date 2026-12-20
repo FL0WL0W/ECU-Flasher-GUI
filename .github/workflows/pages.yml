@@ -30,6 +30,8 @@ jobs:
       - name: Install JavaScript dependencies
         run: npm ci
       - name: Build GUI and WebAssembly
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: npm run build
       - name: Run tests
         run: |
