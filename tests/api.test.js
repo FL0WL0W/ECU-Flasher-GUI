@@ -87,6 +87,19 @@ test('raw TransferData and complete block streaming avoid hex/JSON bodies', asyn
     await api.Close()
 })
 
+test('HTTP stock kernel upload sends all chunks in descending address order', async () => {
+    const mock = mockFetch(), api = new ECUFlasherAPI({ fetchImpl: mock.fetchImpl })
+    await api.ready
+    const kernel = Uint8Array.from({ length: 2 * 2042 + 17 }, (_, i) => i & 255)
+    await api.LoadStockKernel({ address: 0x40014000, data: kernel })
+    assert.equal(mock.calls.length, 2)
+    assert.equal(mock.calls[1].path, '/api/instances/session-123/kernel/Load?address=1073823744&length=4101')
+    assert.deepEqual(mock.calls[1].body, Uint8Array.from([
+        ...kernel.slice(4084), ...kernel.slice(2042, 4084), ...kernel.slice(0, 2042)
+    ]))
+    await api.Close()
+})
+
 test('ECU errors retain the exact function, service and rejection code', async () => {
     const mock = mockFetch(), api = new ECUFlasherAPI({ fetchImpl: mock.fetchImpl })
     await api.ready

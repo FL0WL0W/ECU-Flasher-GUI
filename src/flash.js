@@ -1,7 +1,8 @@
 import { sha256 } from '@noble/hashes/sha2.js'
-import ECUFlasherAPI, { APIError, toHex } from './api.js'
+import ECUFlasherAPI, { APIError, toHex, kernelWriteChunks } from './api.js'
 import { PROFILES, validateImage } from './profiles.js'
 import { normalizePassword } from './recovery.js'
+export { kernelWriteChunks } from './api.js'
 
 // Pure JavaScript SHA-256 also works on the WiCAN's plain HTTP origin, where
 // browsers do not expose crypto.subtle. Hashes match the kernels' ECC masking.
@@ -10,12 +11,6 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 const hex = n => `0x${n.toString(16).toUpperCase().padStart(8, '0')}`
 const isTimeout = error => error instanceof APIError && error.timeout
 
-export function kernelWriteChunks(image, address) {
-    const size = 2042, count = Math.floor(image.length / size)
-    const offsets = image.length % size ? [count * size] : []
-    for (let i = count - 1; i >= 0; --i) offsets.push(i * size)
-    return offsets.map(offset => ({ address: address + offset, data: image.subarray(offset, offset + size) }))
-}
 export async function loadKernel(api, profile, kernel, report, wait = sleep) {
     if ((await api.ecu.ProbeKernel()).running) {
         report('Programming kernel already running', 0.12)
@@ -64,6 +59,12 @@ export async function loadKernel(api, profile, kernel, report, wait = sleep) {
             report('Resident programming kernel ready', 0.12)
             return
         }
+    }
+    if (!profile.bam && typeof api.LoadStockKernel === 'function') {
+        report('Uploading and starting kernel', 0.04)
+        await api.LoadStockKernel({ address: profile.kernelAddress, data: kernel })
+        report('Programming kernel ready', 0.12)
+        return
     }
     // BAM starts its handshake inside the first WriteMemory call, after the
     // complete first chunk has reached WiCAN. Avoid HTTP gaps before data.

@@ -137,6 +137,19 @@ test('kernel writes preserve tail-first descending order; malformed maps rejecte
     assert.throws(() => validateBlockMap([{ id: 0, address: 0, length: 0x20000, sha256: '0'.repeat(64) }], PROFILES.E78), /complete firmware/)
 })
 
+test('stock kernel loader uses one HTTP upload and execution operation when available', async () => {
+    const d = device('E78')
+    d.api.LoadStockKernel = async ({ address, data }) => {
+        assert.equal(address, d.profile.kernelAddress)
+        assert.equal(data, kernel)
+        d.events.push('stream kernel')
+    }
+    d.api.ecu.WriteMemory = () => assert.fail('HTTP kernel stream must own RAM writes')
+    d.api.ecu.ExecuteMemory = () => assert.fail('HTTP kernel stream must start the kernel')
+    await loadKernel(d.api, d.profile, kernel, () => {}, async () => {})
+    assert.equal(d.events.at(-1), 'stream kernel')
+})
+
 test('matching hashes skip erase and programming and still verify', async () => {
     const d = device('E92', { matches: true })
     const result = await flashFirmware({ type: 'E92', image: d.image, kernelMetadata: metadata, fetchImpl: kernelFetch,

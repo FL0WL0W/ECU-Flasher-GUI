@@ -36,6 +36,12 @@ export function binaryBytes(data) {
     if (Array.isArray(data) && data.every(n => Number.isInteger(n) && n >= 0 && n <= 255)) return Uint8Array.from(data)
     throw new Error('Expected binary byte data')
 }
+export function kernelWriteChunks(image, address) {
+    const size = 2042, count = Math.floor(image.length / size)
+    const offsets = image.length % size ? [count * size] : []
+    for (let i = count - 1; i >= 0; --i) offsets.push(i * size)
+    return offsets.map(offset => ({ address: address + offset, data: image.subarray(offset, offset + size) }))
+}
 const byteFields = new Set(['data', 'payload', 'parameters', 'key', 'nodeIdentification',
     'definition', 'controlState', 'optionRecord', 'eventWindow'])
 function encode(method, params) {
@@ -165,6 +171,29 @@ export default class ECUFlasherAPI {
             const query = new URLSearchParams({ blockId: String(blockId), address: String(address), length: String(bytes.byteLength) })
             try {
                 return await this._request(`/api/instances/${encodeURIComponent(this.instanceId)}/flash/block?${query}`, bytes, 'POST', true)
+            } catch (error) {
+                if (error.httpStatus === 404) this.instanceId = null
+                throw error
+            }
+        })
+    }
+    // Stream the stock loader's chunks in write order so the device only
+    // needs a single RAM chunk buffered, even for a large kernel.
+    LoadStockKernel({ address, data }) {
+        if (this._closing || this.closed) return Promise.reject(new Error('Session is closed'))
+        const bytes = binaryBytes(data)
+        const body = new Uint8Array(bytes.length)
+        let offset = 0
+        for (const chunk of kernelWriteChunks(bytes, address)) {
+            body.set(chunk.data, offset)
+            offset += chunk.data.length
+        }
+        return this._enqueue(async () => {
+            await this.ready
+            if (!this.instanceId) throw new Error('Session is unavailable; create a new ECUFlasherAPI instance')
+            const query = new URLSearchParams({ address: String(address), length: String(body.length) })
+            try {
+                return await this._request(`/api/instances/${encodeURIComponent(this.instanceId)}/kernel/Load?${query}`, body, 'POST', true)
             } catch (error) {
                 if (error.httpStatus === 404) this.instanceId = null
                 throw error
