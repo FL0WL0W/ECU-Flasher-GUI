@@ -30,6 +30,10 @@ class USBAdapter {
     frames = []
     pending = []
     queued = []
+    upload = Uint8Array.from({ length: 4095 }, (_, index) => index === 0 ? 0x76 : index === 1 ? 1 : index & 255)
+    uploadOffset = 0
+    sequence = 1
+    flowControls = 0
     async open() { this.opened = true }
     async claimInterface(number) { assert.equal(number, 0) }
     async close() {
@@ -59,6 +63,15 @@ class USBAdapter {
         if (resolve) resolve(result)
         else this.queued.push(result)
     }
+    receiveCAN(data) {
+        const response = new Uint8Array(20)
+        const view = new DataView(response.buffer)
+        view.setUint32(0, 0xFFFFFFFF, true)
+        view.setUint32(4, 0x7E8, true)
+        response[8] = data.length
+        response.set(data, 12)
+        this.receive(response)
+    }
     async transferOut(endpoint, bytes) {
         assert.equal(endpoint, 2)
         assert.equal(bytes.length, 20)
@@ -67,13 +80,21 @@ class USBAdapter {
         this.frames.push(bytes.slice())
         this.receive(bytes.slice()) // gs_usb transmit echo
         if (bytes[12] === 2 && bytes[13] === 0x3E && bytes[14] === 0) {
-            const response = new Uint8Array(20)
-            const view = new DataView(response.buffer)
-            view.setUint32(0, 0xFFFFFFFF, true)
-            view.setUint32(4, 0x7E8, true)
-            response[8] = 3
-            response.set([2, 0x7E, 0], 12)
-            this.receive(response)
+            this.receiveCAN([2, 0x7E, 0])
+        } else if (bytes[12] === 2 && bytes[13] === 0x36 && bytes[14] === 1) {
+            this.uploadOffset = 6
+            this.receiveCAN([0x1F, 0xFF, ...this.upload.slice(0, 6)])
+        } else if (bytes[12] === 0x30 && this.uploadOffset < this.upload.length) {
+            // The legacy CANable has only 64 shared USB/CAN buffers.
+            // The host must request a bounded burst and replenish flow control.
+            assert.ok(bytes[13] > 0 && bytes[13] <= 16)
+            this.flowControls++
+            for (let i = 0; i < bytes[13] && this.uploadOffset < this.upload.length; i++) {
+                const chunk = this.upload.slice(this.uploadOffset, this.uploadOffset + 7)
+                this.receiveCAN([0x20 | this.sequence, ...chunk])
+                this.uploadOffset += chunk.length
+                this.sequence = (this.sequence + 1) & 15
+            }
         }
         return { status: 'ok', bytesWritten: bytes.length }
     }
@@ -95,6 +116,10 @@ test('WebUSB gs_usb runs UDS through actual ISO-TP and ECUService WASM', async (
             assert.equal((await api.uds.TesterPresent()).status, 'Ok')
             assert.equal(device.frames.length, 1)
             assert.deepEqual(device.frames[0].slice(12, 15), Uint8Array.of(2, 0x3E, 0))
+            const response = await api.uds.Request({ service: 0x36, payload: [1] })
+            assert.deepEqual(response.payload, device.upload.slice(1))
+            assert.ok(device.flowControls > 1)
+
         } finally {
             await api.Close()
         }

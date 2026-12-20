@@ -59,7 +59,7 @@ export class API {
             throw error
         }
     }
-    enqueue(action) {
+    enqueue(action, operation) {
         if (this.closing) return Promise.reject(new Error('Session is closed'))
         const pending = this.queue.then(async () => {
             await this.ready
@@ -68,8 +68,14 @@ export class API {
             await Promise.all(this.writes)
             if (this.error) throw this.error
             const errorCode = typeof result === 'number' ? result : result.errorCode
-            if (errorCode) throw new APIError('ECU error ' + errorCode, { errorCode, ...this.rejection })
-            if (result.status) throw new APIError('UDS error ' + result.status, { status: ['Ok', 'Timeout', 'NegativeResponse', 'InvalidArgument', 'CompressionError'][result.status], negativeResponseCode: result.code, stage: result.stage })
+            if (errorCode) throw new APIError(`${operation}: ${errorCode === 2 ? 'Timeout' : 'ECU error ' + errorCode}`, { errorCode, ...this.rejection })
+            if (result.status) {
+                const status = ['Ok', 'Timeout', 'NegativeResponse', 'InvalidArgument', 'CompressionError'][result.status] || `UDS error ${result.status}`
+                const nrc = result.code ? ` (NRC 0x${result.code.toString(16).padStart(2, '0')})` : ''
+                throw new APIError(`${operation}: ${result.stage ? result.stage + ': ' : ''}${status}${nrc}`, {
+                    status, negativeResponseCode: result.code, stage: result.stage
+                })
+            }
             return typeof result === 'number' ? { ok: true, errorCode: result } :
                 { ...result, ...(result.status === 0 ? { status: 'Ok', negativeResponseCode: 0 } : {}), ok: true }
         })
@@ -102,7 +108,7 @@ export class API {
                 this.flashBlocks = result.blocks
             }
             return result
-        })
+        }, `${family}.${method}`)
     }
     FlashBlock({ blockId, address, data }) {
         return this.enqueue(() => {
@@ -110,7 +116,7 @@ export class API {
             if (!this.flashBlocks.some(block => block.id === blockId && block.address === address && block.length === bytes.length))
                 throw new Error('Request a matching flash block map before programming.')
             return this.native.FlashBlock(blockId, address, bytes)
-        })
+        }, `FlashBlock ${blockId}`)
     }
     Connect() { return this.ecu.Connect() }
     UnlockECU() { return this.ecu.UnlockECU() }
@@ -147,6 +153,7 @@ function flashLayout(type) {
 export const apiFactory = options => new API(options)
 const serialBaudRates = [9600, 19200, 38400, 57600, 115200, 230400, 250000, 460800, 500000, 921600, 1000000, 2000000]
 const baudRateStorageKey = 'ECUFlasher.SerialBaudRate'
+const adapterStorageKey = 'ECUFlasher.AdapterType'
 
 export function initExtension(document, isBusy) {
     const panel = document.createElement('section')
@@ -180,7 +187,14 @@ sudo udevadm control --reload-rules</code></pre>
         serialOptions.hidden = adapterType.value === 'gs_usb'
         linuxTip.hidden = !(adapterType.value === 'gs_usb' && isLinux)
     }
-    adapterType.addEventListener('change', updateAdapter)
+    try {
+        const saved = localStorage.getItem(adapterStorageKey)
+        if (saved === 'slcan' || saved === 'gs_usb') adapterType.value = saved
+    } catch { /* Adapter selection remains usable without browser storage. */ }
+    adapterType.addEventListener('change', () => {
+        updateAdapter()
+        try { localStorage.setItem(adapterStorageKey, adapterType.value) } catch { /* Keep the selected adapter usable. */ }
+    })
     updateAdapter()
     baudRate.value = '115200'
     try {

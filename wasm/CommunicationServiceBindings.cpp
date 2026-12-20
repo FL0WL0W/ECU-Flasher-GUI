@@ -1,4 +1,5 @@
 #include "CANService_SLCAN.h"
+#include "CommunicationService_ISOTP.h"
 #include "WebCommunicationService.h"
 #include "WebTimerService.h"
 #include <emscripten/bind.h>
@@ -91,7 +92,12 @@ EMSCRIPTEN_BINDINGS(EmbeddedIO)
         .function("Ready", &ICANService::Ready)
         .function("GetISOTPService", optional_override([](ICANService& service, uint32_t listenId,
             uint32_t transmitId, WebTimerService *timer) {
-            return service.GetISOTPService({listenId & 0x1FFFFFFFU, 0}, {transmitId & 0x1FFFFFFFU, 0}, timer);
+            auto endpoint = service.GetISOTPService({listenId & 0x1FFFFFFFU, 0}, {transmitId & 0x1FFFFFFFU, 0}, timer);
+            if (dynamic_cast<CANService_GSUSB*>(&service)) {
+                // Older candleLight firmware has a small shared CAN/USB frame pool.
+                static_cast<CommunicationService_ISOTP*>(endpoint)->SetReceiveFlowControl(16);
+            }
+            return endpoint;
         }), allow_raw_pointers(), return_value_policy::reference());
     class_<CANService_SLCAN, base<ICANService>>("CANService_SLCAN")
         .constructor(+[](ICommunicationService *service) { return new CANService_SLCAN(service); }, allow_raw_pointers())
