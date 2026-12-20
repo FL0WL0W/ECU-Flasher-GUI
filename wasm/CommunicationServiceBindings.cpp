@@ -95,7 +95,9 @@ EMSCRIPTEN_BINDINGS(EmbeddedIO)
             auto endpoint = service.GetISOTPService({listenId & 0x1FFFFFFFU, 0}, {transmitId & 0x1FFFFFFFU, 0}, timer);
             if (dynamic_cast<CANService_GSUSB*>(&service)) {
                 // Older candleLight firmware has a small shared CAN/USB frame pool.
-                static_cast<CommunicationService_ISOTP*>(endpoint)->SetReceiveFlowControl(16);
+                auto isotp = static_cast<CommunicationService_ISOTP*>(endpoint);
+                isotp->SetReceiveFlowControl(16);
+                isotp->SetReceiveDuplicateTolerance(true);
             }
             return endpoint;
         }), allow_raw_pointers(), return_value_policy::reference());

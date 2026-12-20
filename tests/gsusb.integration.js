@@ -13,7 +13,8 @@ test('gs_usb uses exact adapter bit timing including non-SLCAN CAN rates', () =>
         const timing = bitTiming(timingLimits(), rate)
         const [prop, seg1, seg2, sjw, prescaler] = new Uint32Array(timing.buffer)
         assert.equal(170000000 / ((1 + prop + seg1 + seg2) * prescaler), rate)
-        assert.ok(sjw <= seg2)
+        assert.ok(sjw <= seg2 && sjw <= seg1)
+        if (rate === 500000) assert.ok(sjw > 1)
     }
     assert.throws(() => bitTiming(timingLimits(), 123456), /cannot configure/)
 })
@@ -95,7 +96,10 @@ class USBAdapter {
             this.flowControls++
             for (let i = 0; i < bytes[13] && this.uploadOffset < this.upload.length; i++) {
                 const chunk = this.upload.slice(this.uploadOffset, this.uploadOffset + 7)
-                this.receiveCAN([0x20 | this.sequence, ...chunk])
+                const frame = [0x20 | this.sequence, ...chunk]
+                this.receiveCAN(frame)
+                // Reproduce the repeated consecutive frames captured on the E78.
+                if (i === 5 || i === bytes[13] - 1) this.receiveCAN(frame)
                 this.uploadOffset += chunk.length
                 this.sequence = (this.sequence + 1) & 15
             }

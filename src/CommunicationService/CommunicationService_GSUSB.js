@@ -34,7 +34,11 @@ export function bitTiming(constraints, bitRate) {
     }
     if (!best) throw new Error(`Adapter cannot configure ${bitRate} bit/s CAN.`)
     const prop = Math.floor(best.tseg1 / 2)
-    return words(prop, best.tseg1 - prop, best.tseg2, Math.min(1, sjwMax), best.brp)
+    const phase1 = best.tseg1 - prop
+    // A one-quantum SJW is very short on high-clock CAN controllers.
+    // Allow resynchronization within the phase segment limits.
+    const sjw = Math.max(1, Math.min(sjwMax, phase1, Math.floor(best.tseg2 / 2)))
+    return words(prop, phase1, best.tseg2, sjw, best.brp)
 }
 
 export default class CommunicationService_GSUSB extends ICommunicationService {
