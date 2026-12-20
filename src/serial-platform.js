@@ -12,6 +12,70 @@ let active
 const loadModule = () => loadWebAssemblyModule('ecu-service.mjs')
 const byteFields = ['data', 'payload', 'parameters', 'key', 'nodeIdentification', 'definition', 'controlState', 'optionRecord', 'eventWindow']
 
+// Record only protocol metadata, never firmware contents. A missing response
+// can then be distinguished from a busy flash writer or a stalled ISO-TP send.
+class FlashTiming {
+    constructor(can) {
+        this.can = can
+        this.started = performance.now()
+        this.requests = []
+    }
+
+    send(bytes) {
+        const request = {
+            service: bytes[0], bytes: bytes.length, sequence: bytes[0] === 0x36 ? bytes[1] : undefined,
+            started: performance.now(), before: this.can.canFrames
+        }
+        this.closePending('no response')
+        this.requests.push(request)
+        this.pending = request
+        return request
+    }
+
+    closePending(response) {
+        if (!this.pending) return
+        this.pending.response = response
+        this.pending.elapsedMs = Math.round(performance.now() - this.pending.started)
+        const frames = this.can.canFrames
+        this.pending.sentFrames = frames.sent - this.pending.before.sent
+        this.pending.echoes = frames.echoes - this.pending.before.echoes
+        this.pending.flowControls = frames.flowControls - this.pending.before.flowControls
+        this.pending = undefined
+    }
+
+    receive(bytes) {
+        if (bytes[0] === 0x71 && bytes[1] === 1 && bytes[2] === 0xff &&
+            bytes[3] === 1 && bytes[5] === 2)
+            this.eraseMs = Math.round(performance.now() - this.started)
+        const request = this.pending
+        if (!request) return
+        if (bytes[0] === 0x7f && bytes[1] === request.service) {
+            if (bytes[2] !== 0x78) this.closePending('NRC 0x' + bytes[2].toString(16))
+        } else if (bytes[0] === request.service + 0x40 &&
+            (request.service !== 0x36 || bytes[1] === request.sequence)) {
+            this.closePending('OK')
+        }
+    }
+
+    summary() {
+        this.closePending('no response')
+        const services = {}
+        for (const request of this.requests) {
+            const service = '0x' + request.service.toString(16)
+            const stats = services[service] ??= { requests: 0, bytes: 0, elapsedMs: 0, transmitMs: 0, busy: 0, missing: 0 }
+            stats.requests++
+            stats.bytes += request.bytes
+            stats.elapsedMs += request.elapsedMs
+            stats.transmitMs += request.transmitMs ?? 0
+            if (request.response === 'NRC 0x21') stats.busy++
+            if (request.response === 'no response') stats.missing++
+        }
+        const slowest = this.requests.slice().sort((a, b) => b.elapsedMs - a.elapsedMs).slice(0, 5)
+            .map(({ started, before, ...request }) => request)
+        return { eraseMs: this.eraseMs, services, slowest }
+    }
+}
+
 export class API {
     constructor(options = {}) {
         this.options = options
@@ -54,14 +118,19 @@ export class API {
         this.bridge = new module.WebCommunicationService({
             Ready: () => !this.error && (!diagnostic || !this.writes.size) && transport.Ready(),
             Send: bytes => {
+                const request = diagnostic ? this.flashTiming?.send(bytes) : undefined
                 const write = transport.Send(bytes.slice())
                 this.writes.add(write)
-                write.then(() => this.writes.delete(write), error => { this.error = error; this.writes.delete(write) })
+                write.then(() => {
+                    if (request) request.transmitMs = Math.round(performance.now() - request.started)
+                    this.writes.delete(write)
+                }, error => { this.error = error; this.writes.delete(write) })
             }
         })
         const address = module.CommunicationServiceAddress(this.bridge)
         this.bridgeTransport = transport
         this.callback = transport.RegisterReceiveCallBack((_service, bytes) => {
+            if (diagnostic) this.flashTiming?.receive(bytes)
             if (diagnostic && bytes[0] === 0x7F && bytes.length >= 3)
                 this.rejection = { requestService: bytes[1], negativeResponseCode: bytes[2] }
             const pointer = module._malloc(bytes.length)
@@ -81,7 +150,7 @@ export class API {
         await this.transport.Connect()
         this.attachBridge(this.transport, true)
         this.native = new this.module.ECUService(types[type] ?? types.GMCAN,
-            this.bridge, responseTimeoutMs, 10000, responsePendingTimeoutMs,
+            this.bridge, responseTimeoutMs, this.adapter.protocol === 'gs_usb' ? 2000 : 10000, responsePendingTimeoutMs,
             this.can.maximumTransmitPayload)
     }
     detachBridge() {
@@ -216,11 +285,21 @@ export class API {
         }, `${family}.${method}`)
     }
     FlashBlock({ blockId, address, data }) {
-        return this.enqueue(() => {
+        return this.enqueue(async () => {
             const bytes = binaryBytes(data)
             if (!this.flashBlocks.some(block => block.id === blockId && block.address === address && block.length === bytes.length))
                 throw new Error('Request a matching flash block map before programming.')
-            return this.native.FlashBlock(blockId, address, bytes)
+            const timing = new FlashTiming(this.can)
+            this.flashTiming = timing
+            let result
+            try {
+                result = await this.native.FlashBlock(blockId, address, bytes)
+                await Promise.all(this.writes)
+                return { ...result, diagnostics: timing.summary() }
+            } finally {
+                this.flashTiming = undefined
+                console.info(`ECU flash block ${blockId}`, JSON.stringify({ address, length: bytes.length, ...result, ...timing.summary() }))
+            }
         }, `FlashBlock ${blockId}`)
     }
     Connect() { return this.ecu.Connect() }

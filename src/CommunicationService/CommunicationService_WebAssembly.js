@@ -32,6 +32,7 @@ export class WebCANService {
     #closing
     #writes = new Set()
     #error
+    #canFrames = { sent: 0, received: 0, echoes: 0, flowControls: 0 }
 
     constructor(transport, { bitRate = 500000, timeout = 1000, moduleFactory = loadEmbeddedIOServices, closeTransport = true } = {}) {
         if(!(transport instanceof ICommunicationService)) throw new TypeError('Expected an ICommunicationService')
@@ -46,6 +47,7 @@ export class WebCANService {
     }
 
     get lastError() { return this.#error ?? this.transport.lastError }
+    get canFrames() { return { ...this.#canFrames } }
     get diagnostics() {
         return { implementation: 'EmbeddedIOServices WebAssembly', bitRate: this.bitRate,
             ready: this.Ready(), pendingWrites: this.#writes.size, lastError: this.lastError }
@@ -56,6 +58,7 @@ export class WebCANService {
     #send(bytes) {
         // C++ memory views are borrowed, including stack-backed SLCAN commands.
         const copy = bytes.slice()
+        if (this.transport.protocol === 'gs_usb') this.#canFrames.sent++
         const write = Promise.resolve().then(() => this.transport.Send(copy))
         this.#writes.add(write)
         write.then(() => this.#writes.delete(write), error => {
@@ -90,8 +93,16 @@ export class WebCANService {
             const gsUsb = this.transport.protocol === 'gs_usb'
             this.#can = gsUsb ? new module.CANService_GSUSB(this.#communicationService) :
                 new module.CANService_SLCAN(this.#communicationService)
-            this.#receiveCallback = this.transport.RegisterReceiveCallBack((_service, bytes) =>
-                this.#communicationService.Receive(bytes))
+            this.#receiveCallback = this.transport.RegisterReceiveCallBack((_service, bytes) => {
+                if (gsUsb) {
+                    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+                    if (view.getUint32(0, true) === 0xFFFFFFFF) {
+                        this.#canFrames.received++
+                        if ((bytes[12] >> 4) === 3) this.#canFrames.flowControls++
+                    } else this.#canFrames.echoes++
+                }
+                return this.#communicationService.Receive(bytes)
+            })
             if (gsUsb) await this.transport.Configure(this.bitRate)
             else if(!this.#can.Initialize(this.bitRate)) throw new RangeError(`Unsupported SLCAN bit rate: ${this.bitRate}`)
             await this.flushWrites()

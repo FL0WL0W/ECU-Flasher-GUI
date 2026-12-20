@@ -182,8 +182,15 @@ test('WebUSB gs_usb runs UDS through actual ISO-TP and ECUService WASM', async (
             const block = (await api.uds.GetFlashLayout()).blocks[0]
             const binary = Uint8Array.from({ length: block.length }, (_, i) => i & 255)
             const kernel = new KernelLoader()
+            kernel.dropFirstTransferResponse = true
             device.loader = kernel
-            assert.equal((await api.FlashBlock({ blockId: block.id, address: block.address, data: binary })).bytes, binary.length)
+            const result = await api.FlashBlock({ blockId: block.id, address: block.address, data: binary })
+            assert.equal(result.bytes, binary.length)
+            assert.equal(result.retries, 1)
+            assert.equal(result.diagnostics.services['0x36'].missing, 1)
+            assert.ok(result.diagnostics.slowest[0].elapsedMs >= 1900)
+            assert.ok(result.diagnostics.slowest[0].elapsedMs < 4000)
+            assert.equal(result.diagnostics.slowest[0].sentFrames, 572)
             assert.equal(kernel.maximumMessageSize, 4002)
             assert.equal(device.maximumPendingEchoes, 10)
             assert.equal(device.maximumActiveWrites, 10)

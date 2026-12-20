@@ -71,8 +71,8 @@ class WebECUService
 public:
     WebECUService(int type, ICommunicationService *service, uint32_t timeout, uint32_t transferTimeout, uint32_t pendingTimeout, uint32_t maximumTransmitPayload)
         : _ecu(CreateECUService(type, service)), _service(service),
-          _uds(service, [](uint32_t ms) { emscripten_sleep(ms); }, timeout, pendingTimeout),
-          _transfer(service, [](uint32_t ms) { emscripten_sleep(ms); }, transferTimeout, pendingTimeout),
+          _uds(service, [](uint32_t ms) { emscripten_sleep(ms); }, timeout, pendingTimeout, [] { return uint32_t(emscripten_get_now()); }),
+          _transfer(service, [](uint32_t ms) { emscripten_sleep(ms); }, transferTimeout, pendingTimeout, [] { return uint32_t(emscripten_get_now()); }),
           _maximumTransmitPayload(maximumTransmitPayload),
           // ECUService already limits stock RAM messages to 2048 bytes.
           // Apply the adapter limit only if its CAN transmit queue is smaller.
@@ -139,6 +139,9 @@ public:
         val out = Response(result.response);
         out.set("stage", result.stage); out.set("bytes", result.bytes); out.set("transfers", result.transfers);
         out.set("durationMs", emscripten_get_now() - start);
+        out.set("retries", result.retries);
+        out.set("compressed", result.compressed);
+        out.set("eraseCompleted", result.eraseCompleted);
         return out;
     }
     val CallUDS(std::string method, val params) {

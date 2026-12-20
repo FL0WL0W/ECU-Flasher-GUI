@@ -83,9 +83,19 @@ export class KernelLoader extends RequestReceiver {
             if (payload[1] === 0x10) respond([3, 0x7f, 0x34, 0x31])
             else respond([4, 0x74, 0x20, 0x0f, 0xff])
         } else if (payload[0] === 0x36) {
+            if (this.unacknowledgedSequence === payload[1]) {
+                this.unacknowledgedSequence = undefined
+                respond([2, 0x76, payload[1]])
+                return
+            }
             assert.equal(payload[1], this.sequence)
             this.sequence = (this.sequence + 1) & 255
             this.writes.push(payload.slice(2))
+            if (this.dropFirstTransferResponse) {
+                this.dropFirstTransferResponse = false
+                this.unacknowledgedSequence = payload[1]
+                return
+            }
             respond([2, 0x76, payload[1]])
         } else if (payload[0] === 0x37) {
             respond([1, 0x77])
