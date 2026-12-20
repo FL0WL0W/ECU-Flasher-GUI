@@ -144,21 +144,40 @@ function flashLayout(type) {
     return blocks
 }
 export const apiFactory = options => new API(options)
+const serialBaudRates = [9600, 19200, 38400, 57600, 115200, 230400, 250000, 460800, 500000, 921600, 1000000, 2000000]
+const baudRateStorageKey = 'ECUFlasher.SerialBaudRate'
+
 export function initExtension(document, isBusy) {
     const panel = document.createElement('section')
     panel.className = 'panel'
-    panel.innerHTML = '<h2>SLCAN adapter</h2><label>Serial baud rate <input id="serial-baud" type="number" value="115200" min="1"></label> <button class="settings-button" id="serial-connect">Connect</button><p class="hint" role="status" id="serial-status"></p>'
+    panel.innerHTML = `<h2>SLCAN adapter</h2>
+        <div class="field">
+            <label for="serial-baud">Serial baud rate</label>
+            <select id="serial-baud">${serialBaudRates.map(rate => `<option value="${rate}">${rate}</option>`).join('')}</select>
+        </div>
+        <button class="settings-button" id="serial-connect">Connect</button>
+        <p class="hint" role="status" id="serial-status"></p>`
     document.querySelector('.intro').after(panel)
+    const baudRate = panel.querySelector('#serial-baud')
+    baudRate.value = '115200'
+    try {
+        const saved = Number(localStorage.getItem(baudRateStorageKey))
+        if (serialBaudRates.includes(saved)) baudRate.value = String(saved)
+    } catch { /* Serial configuration remains usable without browser storage. */ }
+    baudRate.addEventListener('change', () => {
+        try { localStorage.setItem(baudRateStorageKey, baudRate.value) } catch { /* Keep the selected rate usable. */ }
+    })
     const button = panel.querySelector('#serial-connect')
     const status = panel.querySelector('#serial-status')
     button.addEventListener('click', async () => {
         if (isBusy() || active) return
         button.disabled = true
+        baudRate.disabled = true
         try {
             if (serial?.Ready()) { await serial.Close(); status.textContent = 'Disconnected'; button.textContent = 'Connect' }
             else {
                 await serial?.Close()
-                serial = new Serial({ baudRate: Number(panel.querySelector('#serial-baud').value) })
+                serial = new Serial({ baudRate: Number(baudRate.value) })
                 // Discard unsolicited serial records while no ECU session owns CAN.
                 serial.RegisterReceiveCallBack((_service, bytes) => active ? 0 : bytes.length)
                 await serial.Connect()
@@ -166,7 +185,10 @@ export function initExtension(document, isBusy) {
                 button.textContent = 'Disconnect'
             }
         } catch (error) { status.textContent = error.message }
-        finally { button.disabled = false }
+        finally {
+            button.disabled = false
+            baudRate.disabled = Boolean(serial?.Ready())
+        }
     })
 }
 

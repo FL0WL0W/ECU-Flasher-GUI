@@ -14,4 +14,4 @@
 .settings-button:disabled{opacity:.5;cursor:wait}
 
 
-.backup-panel select,.backup-panel input{font:inherit;width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:7px;background:#142127;color:inherit;min-width:0}.backup-panel form{margin-top:24px}.backup-panel select{text-overflow:ellipsis}@media(max-width:600px){.backup-panel .password-row{align-items:flex-start;flex-direction:column}}
+.field>select,.backup-panel select,.backup-panel input{font:inherit;width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:7px;background:#142127;color:inherit;min-width:0}.backup-panel form{margin-top:24px}.backup-panel select{text-overflow:ellipsis}@media(max-width:600px){.backup-panel .password-row{align-items:flex-start;flex-direction:column}}
