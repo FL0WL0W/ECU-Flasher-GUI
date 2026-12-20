@@ -12,14 +12,15 @@ function words(...values) {
 }
 
 /** Calculate exact CAN bit timing using the adapter's reported limits. */
-export function bitTiming(constraints, bitRate) {
+export function bitTiming(constraints, bitRate, { recovery = false } = {}) {
     const [, clock, tseg1Min, tseg1Max, tseg2Min, tseg2Max, sjwMax, brpMin, brpMax, brpInc] =
         Array.from({ length: 10 }, (_, index) => constraints.getUint32(index * 4, true))
     if (!Number.isInteger(bitRate) || bitRate <= 0 || !clock || !brpInc ||
         !brpMin || brpMax < brpMin || brpMax > 65536 || tseg1Max > 1024 || tseg2Max > 1024 ||
         tseg1Min < 1 || tseg2Min < 1 || !sjwMax)
         throw new Error('Invalid gs_usb CAN bit timing or adapter limits.')
-    const target = bitRate > 800000 ? 0.75 : bitRate > 500000 ? 0.8 : 0.875
+    // Match the proven WiCAN BAM configuration at 200 and 400 kbit/s.
+    const target = recovery ? 0.8 : bitRate > 800000 ? 0.75 : bitRate > 500000 ? 0.8 : 0.875
     let best
     for (let brp = brpMin; brp <= brpMax; brp += brpInc) {
         const quanta = clock / (bitRate * brp)
@@ -37,7 +38,7 @@ export function bitTiming(constraints, bitRate) {
     const phase1 = best.tseg1 - prop
     // A one-quantum SJW is very short on high-clock CAN controllers.
     // Allow resynchronization within the phase segment limits.
-    const sjw = Math.max(1, Math.min(sjwMax, phase1, Math.floor(best.tseg2 / 2)))
+    const sjw = Math.max(1, Math.min(sjwMax, phase1, Math.floor(best.tseg2 * (recovery ? 0.75 : 0.5))))
     return words(prop, phase1, best.tseg2, sjw, best.brp)
 }
 
@@ -93,12 +94,12 @@ export default class CommunicationService_GSUSB extends ICommunicationService {
             throw new Error(`gs_usb control request ${request} failed.`)
     }
 
-    async Configure(bitRate, { oneShot = false } = {}) {
+    async Configure(bitRate, { oneShot = false, recovery = false } = {}) {
         if (!this.Ready()) throw new Error('CANable is disconnected.')
         await this.StopCAN()
         const result = await this.#device.controlTransferIn(this.#setup(4), 40)
         if (result.status !== 'ok' || result.data?.byteLength !== 40) throw new Error('Could not read CAN bit timing limits.')
-        await this.#controlOut(1, bitTiming(result.data, bitRate))
+        await this.#controlOut(1, bitTiming(result.data, bitRate, { recovery }))
         const flags = oneShot && (result.data.getUint32(0, true) & 8) ? 8 : 0
         await this.#controlOut(2, words(1, flags))
         this.#started = true

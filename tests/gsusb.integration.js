@@ -16,6 +16,13 @@ test('gs_usb uses exact adapter bit timing including non-SLCAN CAN rates', () =>
         assert.ok(sjw <= seg2 && sjw <= seg1)
         if (rate === 500000) assert.ok(sjw > 1)
     }
+    for (const rate of [100000, 200000, 400000]) {
+        const [prop, seg1, seg2, sjw, prescaler] = new Uint32Array(bitTiming(timingLimits(), rate, { recovery: true }).buffer)
+        const quanta = 1 + prop + seg1 + seg2
+        assert.equal(170000000 / (quanta * prescaler), rate)
+        assert.ok(Math.abs((1 + prop + seg1) / quanta - 0.8) < 0.01)
+        assert.ok(Math.abs(sjw / quanta - 0.15) < 0.02)
+    }
     assert.throws(() => bitTiming(timingLimits(), 123456), /cannot configure/)
 })
 
@@ -144,6 +151,7 @@ test('WebUSB gs_usb runs UDS through actual ISO-TP and ECUService WASM', async (
 
 class BAMAdapter extends USBAdapter {
     rates = []
+    samplePoints = []
     sblBytes = 0
     streamFrames = 0
     kernelReady = false
@@ -160,6 +168,7 @@ class BAMAdapter extends USBAdapter {
         if (setup.request === 1) {
             const [prop, seg1, seg2, , prescaler] = new Uint32Array(bytes.buffer, bytes.byteOffset, 5)
             this.rates.push(170000000 / ((1 + prop + seg1 + seg2) * prescaler))
+            this.samplePoints.push((1 + prop + seg1) / (1 + prop + seg1 + seg2))
         }
         return super.controlTransferOut(setup, bytes)
     }
@@ -233,6 +242,7 @@ test('CANable Book E recovery advances only on ECU echoes and switches to kernel
         assert.equal(result.sblEchoedFrames, result.frames)
         assert.equal(device.sblAddress, 0x40013000)
         assert.deepEqual(device.rates, [200000, 500000])
+        assert.equal(device.samplePoints[0], 0.8)
         assert.equal((await api.ecu.ProbeKernel()).running, true)
     })
 })

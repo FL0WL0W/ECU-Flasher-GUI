@@ -102,7 +102,7 @@ export class API {
             const password = binaryBytes(normalizePassword(this.options.shadowPassword))
             const bytes = binaryBytes(kernel)
             await this.closeDiagnostic()
-            await this.adapter.Configure(baudRate, { oneShot: true })
+            await this.adapter.Configure(baudRate, { oneShot: true, recovery: true })
             let result
             try {
                 if (bamAutobaud) {
@@ -112,7 +112,7 @@ export class API {
                     await sleep(20)
                     // Firmware lacking one-shot may still have an unacknowledged
                     // wake frame queued. Reset the channel before sending the password.
-                    await this.adapter.Configure(baudRate, { oneShot: true })
+                    await this.adapter.Configure(baudRate, { oneShot: true, recovery: true })
                 }
                 this.attachBridge(this.adapter)
                 result = await this.module.LoadBookEKernel(type, this.bridge, password, bytes)
