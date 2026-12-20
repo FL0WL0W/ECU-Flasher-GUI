@@ -66,13 +66,21 @@ class WebECUService
     ICommunicationService *_service;
     UDS _uds;
     UDS _transfer;
+    const size_t _maximumTransmitPayload;
     const size_t _stockWriteChunkSize;
 public:
-    WebECUService(int type, ICommunicationService *service, uint32_t timeout, uint32_t transferTimeout, uint32_t pendingTimeout, uint32_t stockWriteChunkSize)
+    WebECUService(int type, ICommunicationService *service, uint32_t timeout, uint32_t transferTimeout, uint32_t pendingTimeout, uint32_t maximumTransmitPayload)
         : _ecu(CreateECUService(type, service)), _service(service),
           _uds(service, [](uint32_t ms) { emscripten_sleep(ms); }, timeout, pendingTimeout),
           _transfer(service, [](uint32_t ms) { emscripten_sleep(ms); }, transferTimeout, pendingTimeout),
-          _stockWriteChunkSize(stockWriteChunkSize) {}
+          _maximumTransmitPayload(maximumTransmitPayload),
+          // ECUService already limits stock RAM messages to 2048 bytes.
+          // Apply the adapter limit only if its CAN transmit queue is smaller.
+          _stockWriteChunkSize(maximumTransmitPayload >= 40 && maximumTransmitPayload < 2048
+              ? ((maximumTransmitPayload - 6) / 8) * 8 : 0) {
+        if (maximumTransmitPayload < 40 || maximumTransmitPayload > 4095)
+            throw std::invalid_argument("Unsupported ISO-TP transmit payload limit");
+    }
 
     int Connect() { return _ecu->Connect(); }
     int Disconnect() { return _ecu->Disconnect(); }
@@ -122,6 +130,7 @@ public:
         size_t offset = 0;
         FlashStreamOptions options{};
         options.blockId = id; options.address = address; options.length = bytes.size();
+        options.maximumMessageLength = _maximumTransmitPayload;
         const auto start = emscripten_get_now();
         auto result = flashStream(_transfer, *_service, options,
             [&](uint8_t *dest, size_t length) { std::copy_n(bytes.data() + offset, length, dest); offset += length; },
@@ -205,8 +214,8 @@ EMSCRIPTEN_BINDINGS(ECUServices)
         return reinterpret_cast<uintptr_t>(service);
     }, allow_raw_pointers());
     class_<WebECUService>("ECUService")
-        .constructor(+[](int type, ICommunicationService *service, uint32_t timeout, uint32_t transferTimeout, uint32_t pendingTimeout, uint32_t stockWriteChunkSize) {
-            return new WebECUService(type, service, timeout, transferTimeout, pendingTimeout, stockWriteChunkSize);
+        .constructor(+[](int type, ICommunicationService *service, uint32_t timeout, uint32_t transferTimeout, uint32_t pendingTimeout, uint32_t maximumTransmitPayload) {
+            return new WebECUService(type, service, timeout, transferTimeout, pendingTimeout, maximumTransmitPayload);
         }, allow_raw_pointers())
         .function("ProbeKernel", &WebECUService::ProbeKernel)
         .function("FlashBlock", &WebECUService::FlashBlock)

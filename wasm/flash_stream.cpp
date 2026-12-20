@@ -72,15 +72,19 @@ FlashStreamResult flashStream(UDS &uds,
     result.stage = "request download";
     result.response = request([&] { return uds.RequestDownload(options.address, options.length); }, true);
     if (!result.response.Ok()) return result;
-    const size_t maximum = uds.MaximumBlockLength();
+    const size_t negotiated = uds.MaximumBlockLength();
+    const size_t maximum = std::min(negotiated, options.maximumMessageLength);
     result.compressed = uds.UsesLZ4Compression();
-    if (maximum < 40 || maximum > 4095) {
+    if (maximum < 40 || negotiated > 4095 || maximum > 4095) {
         result.response = {UDSStatus::InvalidArgument};
         return result;
     }
-    // Worst-case LZ4 block expansion plus framing fits the negotiated message.
-    size_t chunkSize = std::min(size_t(4000), ((maximum - 4) / 8) * 8);
-    while (chunkSize && chunkSize + chunkSize / 255 + 20 > maximum) chunkSize -= 8;
+    // Limit message size to both the kernel's negotiated maximum and the
+    // adapter's transmit capacity. Allow for worst-case LZ4 expansion.
+    const size_t overhead = result.compressed ? 4 : 2;
+    size_t chunkSize = std::min(size_t(4000), ((maximum - overhead) / 8) * 8);
+    if (result.compressed)
+        while (chunkSize && chunkSize + chunkSize / 255 + 20 > maximum) chunkSize -= 8;
     if (!chunkSize) {
         result.response = {UDSStatus::InvalidArgument};
         return result;

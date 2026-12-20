@@ -37,6 +37,9 @@ export class WebCANService {
         if(!(transport instanceof ICommunicationService)) throw new TypeError('Expected an ICommunicationService')
         this.transport = transport
         this.closeTransport = closeTransport
+        // A classic ISO-TP first frame carries six bytes and each subsequent
+        // frame carries seven. Reserve one slot in SLCAN's 64-frame queue.
+        this.maximumTransmitPayload = transport.protocol === 'gs_usb' ? 4095 : 6 + (64 - 2) * 7
         this.bitRate = bitRate
         this.timeout = timeout
         this.#moduleFactory = moduleFactory
@@ -190,7 +193,8 @@ export default class CommunicationService_WebAssembly extends ICommunicationServ
 
     async Send(data) {
         const bytes = this._Bytes(data).slice()
-        if(bytes.length < 1 || bytes.length > 4095) throw new RangeError('ISO-TP payload must be 1..4095 bytes')
+        if(bytes.length < 1 || bytes.length > this.#owner.maximumTransmitPayload)
+            throw new RangeError(`ISO-TP transmit payload must be 1..${this.#owner.maximumTransmitPayload} bytes for this adapter`)
         await this.Connect()
         if(this.#sending) throw new Error('ISO-TP transmitter is busy')
         const native = this.#native

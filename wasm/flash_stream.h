@@ -1,5 +1,6 @@
 #pragma once
 #include "UDS.h"
+#include <cstddef>
 #include <functional>
 #include <string>
 
@@ -7,6 +8,7 @@ struct FlashStreamOptions {
     uint8_t blockId;
     uint32_t address;
     uint32_t length;
+    size_t maximumMessageLength = 4095;
 };
 struct FlashStreamResult {
     UDSResponse response;
