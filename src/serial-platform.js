@@ -49,7 +49,7 @@ export class API {
             throw error
         }
     }
-    attachBridge(transport, diagnostic = false) {
+    attachBridge(transport, diagnostic = false, onReceive) {
         const module = this.module
         this.bridge = new module.WebCommunicationService({
             Ready: () => !this.error && (!diagnostic || !this.writes.size) && transport.Ready(),
@@ -69,6 +69,7 @@ export class API {
                 module.HEAPU8.set(bytes, pointer)
                 module._ECUReceive(address, pointer, bytes.length)
             } finally { module._free(pointer) }
+            onReceive?.(bytes)
             return bytes.length
         })
     }
@@ -114,8 +115,24 @@ export class API {
                     // wake frame queued. Reset the channel before sending the password.
                     await this.adapter.Configure(baudRate, { oneShot: true, recovery: true })
                 }
-                this.attachBridge(this.adapter)
-                result = await this.module.LoadBookEKernel(type, this.bridge, password, bytes)
+                let wakeEcho
+                const waitForEcho = ms => new Promise(resolve => {
+                    const finish = () => {
+                        clearTimeout(timer)
+                        wakeEcho = undefined
+                        resolve()
+                    }
+                    const timer = setTimeout(finish, ms)
+                    wakeEcho = finish
+                })
+                this.attachBridge(this.adapter, false, frame => {
+                    // A USB transmit echo indicates only that the adapter
+                    // queued a frame. Wake on the actual ECU's CAN echo.
+                    const view = new DataView(frame.buffer, frame.byteOffset, frame.byteLength)
+                    if (view.getUint32(0, true) === 0xFFFFFFFF &&
+                        [1, 2, 3, 0x31].includes(view.getUint32(4, true))) wakeEcho?.()
+                })
+                result = await this.module.LoadBookEKernel(type, this.bridge, password, bytes, waitForEcho)
                 await Promise.all(this.writes)
                 if (this.error) throw this.error
                 if (!result.complete) {

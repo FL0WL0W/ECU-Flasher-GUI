@@ -13,7 +13,7 @@ using namespace EmbeddedIOServices;
 using namespace emscripten;
 
 namespace {
-val LoadBookEKernel(std::string type, ICommunicationService *transport, val password, val input)
+val LoadBookEKernel(std::string type, ICommunicationService *transport, val password, val input, val waitForEcho)
 {
     const auto passwordBytes = convertJSArrayToNumberVector<uint8_t>(password);
     const auto kernel = convertJSArrayToNumberVector<uint8_t>(input);
@@ -41,8 +41,11 @@ val LoadBookEKernel(std::string type, ICommunicationService *transport, val pass
     CANService_GSUSB can(transport, false);
     ECUService_BAM::Options options;
     options.vle = true;
-    ECUService_BAM bam(can, [transport](uint32_t ms) {
-        emscripten_sleep(ms);
+    ECUService_BAM bam(can, [transport, waitForEcho](uint32_t ms) {
+        // The 1 ms delays are the ROM/SBL echo wait loop. Wake as soon as
+        // an ECU frame arrives instead of paying a browser timer tick per frame.
+        if (ms == 1) waitForEcho(ms).await();
+        else emscripten_sleep(ms);
         if (!transport->Ready()) throw std::runtime_error("CANable transport interrupted during BAM recovery");
     }, options, key, address, sblSize);
 
