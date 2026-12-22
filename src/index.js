@@ -191,6 +191,7 @@ async function runRead(recoveryOptions = {}) {
     busy = true; update(); el('progress-panel').hidden = false
     el('status').classList.remove('error'); el('phase').textContent = 'Reading'
     try {
+        await adapterLifecycle?.beginOperation?.()
         const result = await readFirmware({ apiFactory, baseURL, type, kernelMetadata: kernels[type], onProgress: progress, ...recoveryOptions })
         download(result.image, `${type}-${result.memory}-${result.savedAt.replace(/[:.]/g, '-')}.bin`)
         el('phase').textContent = 'Read complete'
@@ -198,7 +199,7 @@ async function runRead(recoveryOptions = {}) {
         el('phase').textContent = 'Stopped'
         el('status').textContent = `Read stopped: ${error.message}`
         el('status').classList.add('error')
-    } finally { busy = false; update() }
+    } finally { await adapterLifecycle?.endOperation?.(); busy = false; update() }
 }
 async function run(recovery = false, recoveryOptions = {}) {
     if (busy || (recoveryOptions.recoveryPassword !== undefined ? directFlash : recovery ? recoveryFlash : flash).getAttribute('aria-disabled') === 'true') return
@@ -207,6 +208,7 @@ async function run(recovery = false, recoveryOptions = {}) {
     busy = true; update(); el('progress-panel').hidden = false
     el('status').classList.remove('error'); el('phase').textContent = 'Flashing'
     try {
+        await adapterLifecycle?.beginOperation?.()
         const image = new Uint8Array(await file.arrayBuffer())
         const forceWriteEntire = window.forceWriteEntire === true
         const result = await flashFirmware({ apiFactory, baseURL, type, image, kernelMetadata: kernels[type], onProgress: progress, onBackup: showBackup,
@@ -219,13 +221,13 @@ async function run(recovery = false, recoveryOptions = {}) {
         el('phase').textContent = 'Stopped'
         el('status').textContent = `Flash stopped: ${error.message}`
         el('status').classList.add('error')
-    } finally { busy = false; restoreBackups(backup); update() }
+    } finally { await adapterLifecycle?.endOperation?.(); busy = false; restoreBackups(backup); update() }
 }
 update()
 // Complete API client available for browser integrations and diagnostics.
 window.ECUFlasherAPI = API
 
-initExtension(document, () => busy, () => {
+const adapterLifecycle = initExtension(document, () => busy, () => {
     ecuTypes = availableECUTypes()
     const type = select.value
     select.options = ecuTypes.map(value => ({ name: PROFILES[value].label ?? value, value }))

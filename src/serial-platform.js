@@ -91,8 +91,7 @@ export class API {
         if (extended || (mode === 'stock' ? !(type in types) :
             mode !== 'bam' || !bamBookE || !recoveryTypes.includes(type)))
             throw new Error('Unsupported ECU session or recovery mode.')
-        const transport = this.options.transport || adapter
-        if (!transport?.Ready()) throw new Error('Connect a CAN adapter first.')
+        const transport = this.options.transport || adapter || createAdapter()
         if (mode === 'bam') {
             if (transport.protocol !== 'gs_usb') throw new Error('Select a CANable adapter for BAM recovery.')
             const rates = { E39: [400000], E78: [200000], E92: [200000, 100000], GPEC2A: [100000, 200000, 250000, 400000] }
@@ -102,7 +101,9 @@ export class API {
         if (active) throw new Error('Another ECU session is active.')
         active = this
         this.adapter = transport
+        this.ownsAdapter = !this.options.transport && !adapter
         try {
+            if (!transport.Ready()) await transport.Connect()
             this.module = await (this.options.moduleFactory || loadModule)()
             // A legacy gs_usb adapter can retransmit an unacknowledged frame
             // indefinitely. Do not probe at 500 kbit/s while the ROM is at its
@@ -309,7 +310,10 @@ export class API {
     ExecuteMemory(address) { return this.ecu.ExecuteMemory({ address }) }
     async cleanup() {
         try { await this.closeDiagnostic() }
-        finally { if (active === this) active = undefined }
+        finally {
+            try { if (this.ownsAdapter) await this.adapter.Close() }
+            finally { if (active === this) active = undefined }
+        }
     }
     Close() {
         if (!this.closing) this.closing = this.queue.then(async () => {
@@ -335,8 +339,21 @@ export const apiFactory = options => new API(options)
 const serialBaudRates = [9600, 19200, 38400, 57600, 115200, 230400, 250000, 460800, 500000, 921600, 1000000, 2000000]
 const baudRateStorageKey = 'ECUFlasher.SerialBaudRate'
 const adapterStorageKey = 'ECUFlasher.AdapterType'
-export let supportsRecovery = false
-try { supportsRecovery = localStorage.getItem(adapterStorageKey) === 'gs_usb' } catch { /* Browser storage is optional. */ }
+let selectedAdapter = 'slcan'
+let selectedBaudRate = 115200
+try {
+    if (localStorage.getItem(adapterStorageKey) === 'gs_usb') selectedAdapter = 'gs_usb'
+    const saved = Number(localStorage.getItem(baudRateStorageKey))
+    if (serialBaudRates.includes(saved)) selectedBaudRate = saved
+} catch { /* Browser storage is optional. */ }
+export let supportsRecovery = selectedAdapter === 'gs_usb'
+
+function createAdapter() {
+    const transport = selectedAdapter === 'gs_usb' ? new GSUSB() : new Serial({ baudRate: selectedBaudRate })
+    // Discard unsolicited adapter records while no ECU session owns CAN.
+    transport.RegisterReceiveCallBack((_service, bytes) => active ? 0 : bytes.length)
+    return transport
+}
 
 export function initExtension(document, isBusy, onCapabilitiesChange = () => {}) {
     const panel = document.createElement('section')
@@ -358,8 +375,7 @@ sudo install -m 0644 60-ecu-flasher-canable.rules /etc/udev/rules.d/
 sudo udevadm control --reload-rules</code></pre>
             <p class="hint">Unplug and reconnect the adapter after installing the rule. If the browser is installed as a snap, it may also need raw USB access (<code>sudo snap connect chromium:raw-usb</code> for Chromium).</p>
         </details>
-        <button class="settings-button" id="serial-connect">Connect</button>
-        <p class="hint" role="status" id="serial-status"></p>`
+        <p class="hint" role="status" id="serial-status">Disconnected</p>`
     document.querySelector('.intro').after(panel)
     const baudRate = panel.querySelector('#serial-baud')
     const adapterType = panel.querySelector('#adapter-type')
@@ -369,49 +385,43 @@ sudo udevadm control --reload-rules</code></pre>
     const updateAdapter = () => {
         serialOptions.hidden = adapterType.value === 'gs_usb'
         linuxTip.hidden = !(adapterType.value === 'gs_usb' && isLinux)
-        supportsRecovery = adapterType.value === 'gs_usb'
+        selectedAdapter = adapterType.value
+        supportsRecovery = selectedAdapter === 'gs_usb'
         onCapabilitiesChange()
     }
-    try {
-        const saved = localStorage.getItem(adapterStorageKey)
-        if (saved === 'slcan' || saved === 'gs_usb') adapterType.value = saved
-    } catch { /* Adapter selection remains usable without browser storage. */ }
+    adapterType.value = selectedAdapter
     adapterType.addEventListener('change', () => {
         updateAdapter()
         try { localStorage.setItem(adapterStorageKey, adapterType.value) } catch { /* Keep the selected adapter usable. */ }
     })
     updateAdapter()
-    baudRate.value = '115200'
-    try {
-        const saved = Number(localStorage.getItem(baudRateStorageKey))
-        if (serialBaudRates.includes(saved)) baudRate.value = String(saved)
-    } catch { /* Serial configuration remains usable without browser storage. */ }
+    baudRate.value = String(selectedBaudRate)
     baudRate.addEventListener('change', () => {
+        selectedBaudRate = Number(baudRate.value)
         try { localStorage.setItem(baudRateStorageKey, baudRate.value) } catch { /* Keep the selected rate usable. */ }
     })
-    const button = panel.querySelector('#serial-connect')
     const status = panel.querySelector('#serial-status')
-    button.addEventListener('click', async () => {
-        if (isBusy() || active) return
-        button.disabled = true
-        baudRate.disabled = true
-        adapterType.disabled = true
-        try {
-            if (adapter?.Ready()) { await adapter.Close(); status.textContent = 'Disconnected'; button.textContent = 'Connect' }
-            else {
+    return {
+        async beginOperation() {
+            if (adapter || active) throw new Error('Another ECU session is active.')
+            baudRate.disabled = true
+            adapterType.disabled = true
+            status.textContent = 'Connecting…'
+            adapter = createAdapter()
+            await adapter.Connect()
+            status.textContent = 'Connected'
+        },
+        async endOperation() {
+            try {
                 await adapter?.Close()
-                adapter = adapterType.value === 'gs_usb' ? new GSUSB() : new Serial({ baudRate: Number(baudRate.value) })
-                // Discard unsolicited adapter records while no ECU session owns CAN.
-                adapter.RegisterReceiveCallBack((_service, bytes) => active ? 0 : bytes.length)
-                await adapter.Connect()
-                status.textContent = 'Connected'
-                button.textContent = 'Disconnect'
+                status.textContent = 'Disconnected'
+            } catch (error) {
+                status.textContent = 'Adapter release failed: ' + error.message
+            } finally {
+                adapter = undefined
+                baudRate.disabled = false
+                adapterType.disabled = false
             }
-        } catch (error) { status.textContent = error.message }
-        finally {
-            button.disabled = false
-            baudRate.disabled = Boolean(adapter?.Ready())
-            adapterType.disabled = baudRate.disabled
         }
-    })
+    }
 }
