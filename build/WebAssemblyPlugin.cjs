@@ -36,7 +36,7 @@ module.exports = class WebAssemblyPlugin {
                 await run('git', ['fetch', '--depth', '1', 'origin', 'main'], { cwd: directory })
                 const dirty = await run('git', ['status', '--porcelain'], { cwd: directory })
                 if(dirty) console.log(`${name}: retaining local changes in libs/${name}`)
-                else await run('git', ['merge', '--ff-only', 'FETCH_HEAD'], { cwd: directory })
+                else await run('git', ['checkout', '--detach', 'FETCH_HEAD'], { cwd: directory })
             }
         }
 

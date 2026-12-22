@@ -1,6 +1,6 @@
 #include "CANService_SLCAN.h"
 #include "CANService_GSUSB.h"
-#include "CommunicationService_ISOTP.h"
+#include "WebUSBService.h"
 #include "WebCommunicationService.h"
 #include "WebTimerService.h"
 #include <emscripten/bind.h>
@@ -27,6 +27,8 @@ EMSCRIPTEN_BINDINGS(EmbeddedIO)
         }))
         .function("UnRegisterReceiveCallBack", &ICommunicationService::UnRegisterReceiveCallBack);
 
+    BindUSBServices();
+
     class_<WebCommunicationService, base<ICommunicationService>>("WebCommunicationService")
         .constructor<val>();
 
@@ -39,16 +41,7 @@ EMSCRIPTEN_BINDINGS(EmbeddedIO)
         .function("Ready", &ICANService::Ready)
         .function("GetISOTPService", optional_override([](ICANService& service, uint32_t listenId,
             uint32_t transmitId, WebTimerService *timer) {
-            auto endpoint = service.GetISOTPService({listenId & 0x1FFFFFFFU, 0}, {transmitId & 0x1FFFFFFFU, 0}, timer);
-            if (dynamic_cast<CANService_GSUSB*>(&service)) {
-                // Older candleLight firmware has a small shared CAN/USB frame pool.
-                auto isotp = static_cast<CommunicationService_ISOTP*>(endpoint);
-                isotp->SetReceiveFlowControl(16);
-                // Match the Linux gs_usb driver's ten outstanding transmit frames.
-                isotp->SetTransmitWindow(10);
-                isotp->SetReceiveDuplicateTolerance(true);
-            }
-            return endpoint;
+            return service.GetISOTPService({listenId & 0x1FFFFFFFU, 0}, {transmitId & 0x1FFFFFFFU, 0}, timer);
         }), allow_raw_pointers(), return_value_policy::reference());
     class_<CANService_SLCAN, base<ICANService>>("CANService_SLCAN")
         .constructor(+[](ICommunicationService *service) { return new CANService_SLCAN(service); }, allow_raw_pointers())

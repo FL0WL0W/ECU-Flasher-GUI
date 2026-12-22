@@ -9,22 +9,24 @@ function timingLimits(clock = 170000000) {
     return new DataView(words.buffer)
 }
 
-test('gs_usb uses exact adapter bit timing including non-SLCAN CAN rates', () => {
+test('gs_usb uses exact adapter bit timing including non-SLCAN CAN rates', async () => {
+    globalThis.document = { baseURI: new URL('../dist/', import.meta.url).href }
     for (const rate of [100000, 200000, 250000, 400000, 500000, 1000000]) {
-        const timing = bitTiming(timingLimits(), rate)
+        const timing = await bitTiming(timingLimits(), rate)
         const [prop, seg1, seg2, sjw, prescaler] = new Uint32Array(timing.buffer)
         assert.equal(170000000 / ((1 + prop + seg1 + seg2) * prescaler), rate)
         assert.ok(sjw <= seg2 && sjw <= seg1)
         if (rate === 500000) assert.ok(sjw > 1)
     }
     for (const rate of [100000, 200000, 400000]) {
-        const [prop, seg1, seg2, sjw, prescaler] = new Uint32Array(bitTiming(timingLimits(), rate, { recovery: true }).buffer)
+        const [prop, seg1, seg2, sjw, prescaler] = new Uint32Array((await bitTiming(timingLimits(), rate, { recovery: true })).buffer)
         const quanta = 1 + prop + seg1 + seg2
         assert.equal(170000000 / (quanta * prescaler), rate)
         assert.ok(Math.abs((1 + prop + seg1) / quanta - 0.8) < 0.01)
         assert.ok(Math.abs(sjw / quanta - 0.15) < 0.02)
     }
-    assert.throws(() => bitTiming(timingLimits(), 123456), /cannot configure/)
+    await assert.rejects(bitTiming(timingLimits(), 123456), /cannot configure/)
+    delete globalThis.document
 })
 
 class USBAdapter {
@@ -155,6 +157,7 @@ test('WebUSB gs_usb runs UDS through actual ISO-TP and ECUService WASM', async (
     } } })
     globalThis.document = { baseURI: new URL('../dist/', import.meta.url).href }
     const transport = new GSUSB()
+    transport.Send = () => assert.fail('ISO-TP should send directly through the native USB transport')
     try {
         await transport.Connect()
         const api = new API({ type: 'E78', transport })

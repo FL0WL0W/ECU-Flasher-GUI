@@ -24,6 +24,7 @@ export class WebCANService {
     #moduleFactory
     #module
     #communicationService
+    #directUSB = false
     #can
     #timer
     #receiveCallback
@@ -47,13 +48,13 @@ export class WebCANService {
     }
 
     get lastError() { return this.#error ?? this.transport.lastError }
-    get canFrames() { return { ...this.#canFrames } }
+    get canFrames() { return this.#directUSB ? this.transport.Stats() : { ...this.#canFrames } }
     get diagnostics() {
         return { implementation: 'EmbeddedIOServices WebAssembly', bitRate: this.bitRate,
-            ready: this.Ready(), pendingWrites: this.#writes.size, lastError: this.lastError }
+            ready: this.Ready(), pendingWrites: this.#writes.size + (this.#directUSB ? this.transport.PendingWrites() : 0), lastError: this.lastError }
     }
 
-    Ready() { return !!this.#can && !this.#closing && !this.lastError && this.#writes.size === 0 && this.#can.Ready() }
+    Ready() { return !!this.#can && !this.#closing && !this.lastError && this.#writes.size === 0 && (!this.#directUSB || this.transport.PendingWrites() === 0) && this.#can.Ready() }
 
     #send(bytes) {
         // C++ memory views are borrowed, including stack-backed SLCAN commands.
@@ -69,6 +70,7 @@ export class WebCANService {
 
     async flushWrites() {
         while(this.#writes.size) await Promise.all([...this.#writes])
+        if (this.#directUSB) await this.transport.Flush()
         if(this.lastError) throw this.lastError
     }
 
@@ -85,15 +87,17 @@ export class WebCANService {
             const [module] = await Promise.all([this.#moduleFactory(), this.transport.Connect()])
             this.#module = module
             this.#error = undefined
-            this.#communicationService = new module.WebCommunicationService({
+            const gsUsb = this.transport.protocol === 'gs_usb'
+            const direct = gsUsb && this.transport.NativeTransport?.(module)
+            this.#directUSB = !!direct
+            this.#communicationService = direct || new module.WebCommunicationService({
                 Send: bytes => this.#send(bytes),
                 Ready: () => this.transport.Ready()
             })
             this.#timer = new module.WebTimerService()
-            const gsUsb = this.transport.protocol === 'gs_usb'
             this.#can = gsUsb ? new module.CANService_GSUSB(this.#communicationService) :
                 new module.CANService_SLCAN(this.#communicationService)
-            this.#receiveCallback = this.transport.RegisterReceiveCallBack((_service, bytes) => {
+            if (!direct) this.#receiveCallback = this.transport.RegisterReceiveCallBack((_service, bytes) => {
                 if (gsUsb) {
                     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
                     if (view.getUint32(0, true) === 0xFFFFFFFF) {
@@ -133,7 +137,9 @@ export class WebCANService {
         if(this.#receiveCallback !== undefined) this.transport.UnRegisterReceiveCallBack(this.#receiveCallback)
         this.#receiveCallback = undefined
         this.#can?.delete()
-        this.#communicationService?.delete()
+        if (this.#directUSB) this.transport.ReleaseNativeTransport()
+        else this.#communicationService?.delete()
+        this.#directUSB = false
         this.#timer?.delete()
         this.#can = this.#communicationService = this.#timer = this.#module = undefined
     }
