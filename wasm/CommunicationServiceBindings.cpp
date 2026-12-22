@@ -1,6 +1,7 @@
 #include "CANService_SLCAN.h"
 #include "CANService_GSUSB.h"
-#include "WebUSBService.h"
+#include "WebUSBHostService.h"
+#include "GSUSBBindings.h"
 #include "WebCommunicationService.h"
 #include "WebTimerService.h"
 #include <emscripten/bind.h>
@@ -27,7 +28,8 @@ EMSCRIPTEN_BINDINGS(EmbeddedIO)
         }))
         .function("UnRegisterReceiveCallBack", &ICommunicationService::UnRegisterReceiveCallBack);
 
-    BindUSBServices();
+    BindUSBHostServices();
+    BindGSUSBServices();
 
     class_<WebCommunicationService, base<ICommunicationService>>("WebCommunicationService")
         .constructor<val>();

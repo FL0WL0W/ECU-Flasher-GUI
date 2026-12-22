@@ -91,6 +91,7 @@ module.exports = class WebAssemblyPlugin {
                 compilation.fileDependencies.add(path.join(this.root, 'libs/ECUService/CMakeLists.txt'))
                 for(const directory of [path.join(this.root, 'wasm'), path.join(this.library, 'src'),
                     path.join(this.library, 'include'), path.join(this.library, 'HardwareAbstractions/Web'),
+                    path.join(this.library, 'HardwareAbstractions/GSUSB'), path.join(this.library, 'HardwareAbstractions/SLCAN'),
                     path.join(this.root, 'libs/ECUService/src'), path.join(this.root, 'libs/ECUService/include'),
                     path.join(this.root, 'libs/ECUService/libs/sha-2'), path.join(this.root, 'libs/ECUService/libs/tiny-AES-c')]) {
                     compilation.contextDependencies.add(directory)

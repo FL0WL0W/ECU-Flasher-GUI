@@ -1,6 +1,6 @@
 import ICommunicationService from './ICommunicationService.js'
 import { loadEmbeddedIOServices } from './CommunicationService_WebAssembly.js'
-import { createGSUSBService, gsUsbFilter, gsUsbBitTiming } from '../../libs/EmbeddedIOServices/HardwareAbstractions/Web/src/WebGSUSBService.js'
+import { createGSUSBService, gsUsbFilter, gsUsbBitTiming } from '../../libs/EmbeddedIOServices/HardwareAbstractions/GSUSB/Web/WebGSUSBService.js'
 
 export { gsUsbFilter }
 export async function bitTiming(constraints, bitRate, options) {

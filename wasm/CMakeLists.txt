@@ -12,12 +12,15 @@ set(LIBRARY_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../libs/EmbeddedIOServices")
 set(WEB_DIR "${LIBRARY_DIR}/HardwareAbstractions/Web")
 add_subdirectory("${LIBRARY_DIR}" EmbeddedIOServices)
 add_subdirectory("${WEB_DIR}" EmbeddedIOServicesWeb)
+add_subdirectory("${LIBRARY_DIR}/HardwareAbstractions/GSUSB" EmbeddedIOServicesGSUSB)
+add_subdirectory("${LIBRARY_DIR}/HardwareAbstractions/SLCAN" EmbeddedIOServicesSLCAN)
+add_subdirectory("${LIBRARY_DIR}/HardwareAbstractions/GSUSB/Web" EmbeddedIOServicesGSUSBWeb)
 
 set(ECUService_build_tests OFF CACHE BOOL "" FORCE)
 add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../libs/ECUService" ECUService)
 
 add_executable(embedded-io CommunicationServiceBindings.cpp)
-target_link_libraries(embedded-io PRIVATE EmbeddedIOServicesWeb)
+target_link_libraries(embedded-io PRIVATE EmbeddedIOServicesWeb EmbeddedIOServicesGSUSBWeb EmbeddedIOServicesSLCAN)
 target_link_options(embedded-io PRIVATE
     --bind --no-entry
     -sMODULARIZE=1 -sEXPORT_ES6=1
@@ -28,7 +31,7 @@ set_target_properties(embedded-io PROPERTIES SUFFIX ".mjs")
 
 # Keep Asyncify suspension isolated from synchronous CAN/ISO-TP Embind calls.
 add_executable(ecu-service ECUServiceBindings.cpp BAMBindings.cpp flash_stream.cpp)
-target_link_libraries(ecu-service PRIVATE EmbeddedIOServicesWeb ECUService)
+target_link_libraries(ecu-service PRIVATE EmbeddedIOServicesWeb EmbeddedIOServicesGSUSB ECUService)
 target_link_options(ecu-service PRIVATE
     --bind --no-entry
     -sMODULARIZE=1 -sEXPORT_ES6=1 -sENVIRONMENT=web,node
