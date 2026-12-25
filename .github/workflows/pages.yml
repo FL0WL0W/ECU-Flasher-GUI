@@ -32,6 +32,7 @@ jobs:
       - name: Build GUI and WebAssembly
         env:
           GITHUB_TOKEN: ${{ github.token }}
+        # Webpack downloads all six kernels from the latest BootloaderMPC release.
         run: npm run build
       - name: Run tests
         run: |

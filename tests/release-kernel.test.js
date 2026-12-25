@@ -19,10 +19,10 @@ test('latest release download preserves layout and validates asset integrity', a
         loadAddress: 0x240000, entryAddress: 0x240000, ramSize: 0x20000,
         sha256: 'must not override the downloaded checksum', size: 999
     } }
-    const download = () => ReleaseAssetPlugin.download('https://github.com/FL0WL0W/KernelMPC561', options)
+    const download = () => ReleaseAssetPlugin.download('https://github.com/FL0WL0W/BootloaderMPC', options)
     const plugin = await download()
     assert.deepEqual(requests, [
-        'https://api.github.com/repos/FL0WL0W/KernelMPC561/releases/latest', asset.browser_download_url
+        'https://api.github.com/repos/FL0WL0W/BootloaderMPC/releases/latest', asset.browser_download_url
     ])
     assert.equal(plugin.metadata.version, release.tag_name)
     assert.equal(plugin.metadata.releaseURL, release.html_url)

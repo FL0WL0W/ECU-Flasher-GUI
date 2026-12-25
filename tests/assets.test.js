@@ -24,15 +24,15 @@ test('kernel bundle index matches its binaries, memory layouts, and provenance',
     const manifest = JSON.parse(bundle.subarray(0, payloadStart))
     let nextOffset = 0
     const layouts = [
-        ['GPEC2A', 'KernelMPC5674F', 0x40010000, 0x10000],
-        ['E92', 'KernelMPC5674F', 0x40010000, 0x20000],
-        ['E78', 'KernelMPC5566', 0x40014000, 0xC000],
-        ['E38', 'KernelMPC561', 0x240000, 0x20000],
-        ['E67', 'KernelMPC561', 0x240000, 0x20000],
-        ['E39', 'KernelMPC5566', 0x40008000, 0x10000]
+        ['GPEC2A', 'BootloaderMPC', 0x40010000, 0x10000],
+        ['E92', 'BootloaderMPC', 0x40010000, 0x20000],
+        ['E78', 'BootloaderMPC', 0x40014000, 0xC000],
+        ['E38', 'BootloaderMPC', 0x240000, 0x20000],
+        ['E67', 'BootloaderMPC', 0x240000, 0x20000],
+        ['E39', 'BootloaderMPC', 0x40008000, 0x10000]
     ]
     for (const [type, repository, address, maxSize] of layouts) {
-        const metadata = manifest[`Kernel-${type}.bin`]
+        const metadata = manifest[`Kernel-${type === 'E39' ? 'E39A' : type}.bin`]
         assert.equal(metadata.offset, nextOffset)
         const start = payloadStart + metadata.offset
         const bytes = bundle.subarray(start, start + metadata.size)
@@ -43,7 +43,7 @@ test('kernel bundle index matches its binaries, memory layouts, and provenance',
             assert.equal(metadata.version, 'Local build')
             assert.deepEqual(bytes, fs.readFileSync(localPath))
         } else if (metadata.version !== 'Local build') {
-            assert.ok(metadata.releaseURL.startsWith(`https://github.com/FL0WL0W/${repository}/releases/tag/`))
+            assert.ok(metadata.releaseURL === (`https://github.com/FL0WL0W/${repository}/releases/tag/${metadata.version}`))
         }
         assert.ok(metadata.version)
         assert.equal(metadata.loadAddress, address)

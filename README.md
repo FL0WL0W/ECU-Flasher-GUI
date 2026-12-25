@@ -103,5 +103,4 @@ The shared GUI originated in
 The WebAssembly build and communication bridge follow
 [EFIGenieEditor](https://github.com/FL0WL0W/EFIGenieEditor) revision
 `47b460aca6a758aca37ce7d4cc35234e6b14f8f7`. JavaScriptUI is included as a
-Git submodule. Kernel binaries are downloaded from the KernelMPC561,
-KernelMPC5566 and KernelMPC5674F project releases.
+Git submodule. Kernel binaries come from [the latest BootloaderMPC release](https://github.com/FL0WL0W/BootloaderMPC/releases/latest).

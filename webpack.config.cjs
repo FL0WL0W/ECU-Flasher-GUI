@@ -12,37 +12,34 @@ const ReleaseAssetPlugin = require('./build/ReleaseAssetPlugin.cjs')
 module.exports = async (env, argv, platform = {}) => {
     const outputRoot = platform.outputRoot || __dirname
     const wasm = platform.entry ? [] : [await require('./build/WebAssemblyPlugin.cjs').prepare(__dirname)]
-    const mpc561Repo = 'https://github.com/FL0WL0W/KernelMPC561'
-    const mpc5674fRepo = 'https://github.com/FL0WL0W/KernelMPC5674F'
-    const mpc5566Repo = 'https://github.com/FL0WL0W/KernelMPC5566'
-    const loadKernel = (pathVariable, repo, options) => {
+    const loadKernel = (pathVariable, options) => {
         const file = process.env[pathVariable]
-        return file ? ReleaseAssetPlugin.fromFile(file, options) : ReleaseAssetPlugin.download(repo, options)
+        return file ? ReleaseAssetPlugin.fromFile(file, options) : ReleaseAssetPlugin.download('https://github.com/FL0WL0W/BootloaderMPC', options)
     }
     // Keep the two MPC5674F variants adjacent, followed by the MPC5566 image.
     const kernels = await Promise.all([
-        loadKernel('GPEC2A_KERNEL_PATH', mpc5674fRepo, {
+        loadKernel('GPEC2A_KERNEL_PATH', {
             assetName: 'Kernel-GPEC2A.bin', define: 'GPEC2A_KERNEL', maxSize: 0x10000,
             metadata: { loadAddress: 0x40010000, entryAddress: 0x40010000, initializesRamEcc: true }
         }),
-        loadKernel('E92_KERNEL_PATH', mpc5674fRepo, {
+        loadKernel('E92_KERNEL_PATH', {
             assetName: 'Kernel-E92.bin', define: 'E92_KERNEL', maxSize: 0x20000,
             metadata: { loadAddress: 0x40010000, entryAddress: 0x40010000, initializesRamEcc: true }
         }),
-        loadKernel('E78_KERNEL_PATH', mpc5566Repo, {
+        loadKernel('E78_KERNEL_PATH', {
             assetName: 'Kernel-E78.bin', define: 'E78_KERNEL', maxSize: 0xC000,
             metadata: { loadAddress: 0x40014000, entryAddress: 0x40014000, initializesRamEcc: true }
         }),
-        loadKernel('E38_KERNEL_PATH', mpc561Repo, {
+        loadKernel('E38_KERNEL_PATH', {
             assetName: 'Kernel-E38.bin', define: 'MPC561_KERNEL', maxSize: 0x20000,
             metadata: { loadAddress: 0x240000, entryAddress: 0x240000, ramSize: 0x20000, readOnly: false }
         }),
-        loadKernel('E67_KERNEL_PATH', mpc561Repo, {
+        loadKernel('E67_KERNEL_PATH', {
             assetName: 'Kernel-E67.bin', define: 'E67_KERNEL', maxSize: 0x20000,
             metadata: { loadAddress: 0x240000, entryAddress: 0x240000, ramSize: 0x20000, readOnly: false }
         }),
-        loadKernel('E39_KERNEL_PATH', mpc5566Repo, {
-            assetName: 'Kernel-E39.bin', define: 'E39_KERNEL', maxSize: 0x10000,
+        loadKernel('E39_KERNEL_PATH', {
+            assetName: 'Kernel-E39A.bin', define: 'E39_KERNEL', maxSize: 0x10000,
             metadata: { loadAddress: 0x40008000, entryAddress: 0x40008000, initializesRamEcc: true }
         })
     ])
